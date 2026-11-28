@@ -889,9 +889,23 @@ class LocationHistoryCard extends HTMLElement {
       await loadDateRangePicker();
       this.#nodes.dates.hidden = false;
       this.#nodes["date-field"].hidden = true;
+      this.#oneLineDates();
     } catch {
       // Keep the plain single-day date field.
     }
+  }
+
+  // HA's date range picker always puts the end date on a second line. Show both dates on
+  // one line; the field still wraps by itself when the line doesn't fit.
+  async #oneLineDates() {
+    const picker = this.#nodes.dates;
+    await customElements.whenDefined("ha-date-range-picker");
+    await picker.updateComplete;
+    const field = picker.shadowRoot?.querySelector("ha-textarea");
+    if (!field || typeof field.value !== "string") return;
+    await field.updateComplete;
+    const flat = field.value.replace(/\s*\n\s*/g, " ");
+    if (flat !== field.value) field.value = flat;
   }
 
   async #attachMap() {
@@ -933,6 +947,7 @@ class LocationHistoryCard extends HTMLElement {
     this.#nodes.date.value = this.#clock.dateAt(this.#period.start);
     this.#nodes.dates.startDate = new Date(this.#period.start * 1000);
     this.#nodes.dates.endDate = new Date(this.#period.end * 1000 - 1);
+    this.#oneLineDates();
     this.#window = this.#clock.window(this.#period, now);
     const { start, end, last } = this.#window;
     const rangeEnd = keepTime && oldRange && oldRange.end !== oldLast ? clamp(oldRange.end, start, last) : last;
