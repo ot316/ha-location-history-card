@@ -34,6 +34,12 @@ const copy = {
     peopleAuto: "People are added automatically. Remove anyone you want to exclude from this card.",
     visibility: "Visibility", show: "Show", hide: "Hide",
     manage: "Manage entities", people: "Observed people",
+    saveMap: "Save map as PNG", exportTracks: "Export selected tracks",
+    hideNames: "Hide names", hideAvatars: "Hide avatars", anonymousFiles: "Hide entity IDs in filenames",
+    trackNumber: (number) => `Track ${number}`,
+    format: "Format", cancel: "Cancel", save: "Save PNG", download: "Download",
+    screenshotError: "Could not save the map image. Wait for the map to load and try again.",
+    trackExportError: "Could not export the selected tracks.",
     excludedPeopleConfig: "excluded_people must be a list of person entities.",
   },
   zh: {
@@ -53,6 +59,12 @@ const copy = {
     peopleAuto: "人员会自动加入。可在这里移除这张卡片无需观测的人员。",
     visibility: "可见性", show: "显示", hide: "隐藏",
     manage: "管理实体", people: "观测人员",
+    saveMap: "保存地图为 PNG", exportTracks: "导出选中时段的轨迹",
+    hideNames: "隐藏姓名", hideAvatars: "隐藏头像", anonymousFiles: "隐藏文件名中的实体 ID",
+    trackNumber: (number) => `轨迹 ${number}`,
+    format: "格式", cancel: "取消", save: "保存 PNG", download: "下载",
+    screenshotError: "无法保存地图图片。请等待地图加载后重试。",
+    trackExportError: "无法导出选中的轨迹。",
     excludedPeopleConfig: "excluded_people 必须是 person 实体列表。",
   },
 };
@@ -79,6 +91,25 @@ template.innerHTML = `
     .toolbar { gap: 8px 16px; flex-wrap: wrap; }
     .playback-controls { gap: 8px; }
     .actions { margin-inline-start: auto; gap: 2px; flex-wrap: wrap; max-width: 100%; }
+    #export-status { color: var(--error-color); font-size: var(--ha-font-size-s, 13px); }
+    #export-status:empty { position: absolute; }
+    dialog { box-sizing: border-box; inline-size: min(380px, calc(100% - 32px)); max-block-size: calc(100% - 32px);
+      padding: 24px; border: 0; border-radius: var(--ha-border-radius-lg, 16px);
+      color: var(--primary-text-color); background: var(--card-background-color, Canvas);
+      box-shadow: var(--ha-box-shadow-l, 0 12px 36px #0004); font: inherit; }
+    dialog::backdrop { background: #0007; }
+    dialog h2 { margin: 0 0 16px; font-size: var(--ha-font-size-xl, 20px); }
+    dialog form { display: grid; gap: 14px; }
+    dialog label { display: flex; align-items: center; gap: 10px; min-block-size: 26px; }
+    dialog input { margin: 0; inline-size: 17px; block-size: 17px; accent-color: var(--primary-color); }
+    dialog select { min-block-size: 36px; min-inline-size: 0; flex: 1; font: inherit; color: inherit;
+      background: var(--card-background-color, Canvas); border: 1px solid var(--divider-color);
+      padding-inline: 8px; border-radius: 6px; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-block-start: 6px; }
+    .dialog-actions button { min-block-size: 40px; padding: 0 16px; border: 0; border-radius: 999px; font: inherit;
+      font-weight: 600; color: inherit; background: transparent; cursor: pointer; }
+    .dialog-actions button[type="submit"] { color: var(--text-primary-color, white);
+      background: var(--primary-color, #007bc2); }
     #manage-entities { margin-inline-end: 4px; }
     #manage-entities[hidden] { display: none; }
     .title { margin: 0; font-size: var(--ha-font-size-l, 16px); font-weight: var(--ha-font-weight-medium, 500); }
@@ -196,8 +227,11 @@ template.innerHTML = `
           <ha-icon-button id="reset-range"><ha-icon icon="mdi:restore"></ha-icon></ha-icon-button>
           <ha-icon-button id="refresh"><ha-icon icon="mdi:refresh"></ha-icon></ha-icon-button>
           <ha-icon-button id="fit"><ha-icon icon="mdi:image-filter-center-focus"></ha-icon></ha-icon-button>
+          <ha-icon-button id="save-map" aria-haspopup="dialog" disabled><ha-icon icon="mdi:camera-outline"></ha-icon></ha-icon-button>
+          <ha-icon-button id="export-trigger" aria-haspopup="dialog" disabled><ha-icon icon="mdi:download-outline"></ha-icon></ha-icon-button>
         </div>
       </div>
+      <div id="export-status" role="status"></div>
       <div id="timeline-area" class="history-timeline">
         <div id="timeline-plot" class="timeline-plot" style="--playhead: 0%">
           <div id="movement" class="movement" role="group"></div>
@@ -218,7 +252,31 @@ template.innerHTML = `
         </div>
       </div>
     </div>
-  </ha-card>`;
+  </ha-card>
+  <dialog id="save-map-dialog" aria-labelledby="save-map-title">
+    <h2 id="save-map-title"></h2>
+    <form method="dialog" id="save-map-form">
+      <label><input id="map-hide-names" type="checkbox"><span id="map-names-label"></span></label>
+      <label><input id="map-hide-avatars" type="checkbox"><span id="map-avatars-label"></span></label>
+      <div class="dialog-actions">
+        <button id="save-map-cancel" type="button"></button>
+        <button id="save-map-confirm" type="submit"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="export-dialog" aria-labelledby="export-title">
+    <h2 id="export-title"></h2>
+    <form method="dialog" id="export-form">
+      <label><span id="track-format-label"></span>
+        <select id="track-format"><option value="csv">CSV</option><option value="kml">Google Earth (KML)</option></select>
+      </label>
+      <label><input id="track-hide-names" type="checkbox"><span id="track-names-label"></span></label>
+      <div class="dialog-actions">
+        <button id="export-cancel" type="button"></button>
+        <button id="export-confirm" type="submit"></button>
+      </div>
+    </form>
+  </dialog>`;
 
 function createClock(zone, locale) {
   const date = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
@@ -287,6 +345,93 @@ function countThrough(samples, second, inclusive = true) {
     else high = mid;
   }
   return low;
+}
+
+function filenameTime(clock, second) {
+  const local = `${clock.dateAt(second)}T${clock.timeAt(second)}`;
+  const offset = (Date.parse(`${local}Z`) / 1000 - second) / 60;
+  const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0");
+  const minutes = String(Math.abs(offset) % 60).padStart(2, "0");
+  return `${local.replaceAll(":", "-")}${offset < 0 ? "-" : "+"}${hours}${minutes}`;
+}
+
+function trackFile(samples, format) {
+  if (format === "csv") {
+    const rows = samples.map(({ timestamp, point }) => [timestamp.toISOString(), ...point].join(","));
+    return ["timestamp_utc,latitude,longitude", ...rows, ""].join("\r\n");
+  }
+
+  const times = samples.map(({ timestamp }) => `<when>${timestamp.toISOString()}</when>`);
+  // gx:coord uses a third value. Clamp to ground without exporting recorded elevation.
+  const coordinates = samples.map(({ point: [lat, lon] }) => `<gx:coord>${lon} ${lat} 0</gx:coord>`);
+  const track = samples.length ? [
+    "<Placemark>", "<gx:Track>", "<altitudeMode>clampToGround</altitudeMode>",
+    ...times, ...coordinates, "</gx:Track>", "</Placemark>",
+  ] : [];
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">',
+    "<Document>", ...track, "</Document>", "</kml>", "",
+  ].join("\n");
+}
+
+function storedZip(files) {
+  // Store each payload as-is. A single archive also avoids browsers blocking
+  // multiple automatic downloads after the first entity file.
+  const encoder = new TextEncoder();
+  const records = [];
+  const directory = [];
+  let offset = 0;
+  let directorySize = 0;
+  const crcTable = Uint32Array.from({ length: 256 }, (_, byte) => {
+    for (let bit = 0; bit < 8; bit++) byte = (byte >>> 1) ^ (byte & 1 ? 0xedb88320 : 0);
+    return byte;
+  });
+  for (const { name, contents } of files) {
+    const filename = encoder.encode(name);
+    const data = encoder.encode(contents);
+    let crc = 0xffffffff;
+    for (const byte of data) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
+    crc ^= 0xffffffff;
+
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(12, 33, true); // DOS date for 1980-01-01
+    local.setUint32(14, crc, true);
+    local.setUint32(18, data.length, true);
+    local.setUint32(22, data.length, true);
+    local.setUint16(26, filename.length, true);
+    records.push(local.buffer, filename, data);
+
+    const central = new DataView(new ArrayBuffer(46));
+    central.setUint32(0, 0x02014b50, true);
+    central.setUint16(4, 20, true);
+    new Uint8Array(central.buffer, 6, 26).set(new Uint8Array(local.buffer, 4, 26));
+    central.setUint32(42, offset, true);
+    directory.push(central.buffer, filename);
+    offset += 30 + filename.length + data.length;
+    directorySize += 46 + filename.length;
+  }
+  if (files.length >= 0xffff || offset + directorySize >= 0xffffffff) throw new RangeError("ZIP is too large");
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, directorySize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...records, ...directory, end.buffer], { type: "application/zip" });
+}
+
+function downloadFile(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 function trailSections(trail, first, elapsed, end) {
@@ -695,6 +840,375 @@ function styleTrailPoints(engine) {
   };
 }
 
+function readMapFrame(map, capture) {
+  const engine = map._engine;
+  let vector = engine?._map;
+  engine?.leafletMap?.eachLayer((layer) => { vector ??= layer.getMaplibreMap?.(); });
+  if (!vector?.getCanvas) return capture();
+
+  // With preserveDrawingBuffer disabled, the canvas must be copied inside
+  // MapLibre's render callback, before the browser clears the WebGL buffer.
+  return new Promise((resolve, reject) => {
+    const onRender = () => {
+      clearTimeout(timeout);
+      vector.off("render", onRender);
+      try { resolve(capture()); }
+      catch (error) { reject(error); }
+    };
+    const timeout = setTimeout(() => {
+      vector.off("render", onRender);
+      reject(new Error("Map frame unavailable"));
+    }, 3000);
+    vector.on("render", onRender);
+    vector.triggerRepaint();
+  });
+}
+
+function mapImage(url) {
+  const image = new Image();
+  if (/^https?:$/.test(new URL(url, document.baseURI).protocol)) image.crossOrigin = "anonymous";
+  image.src = url;
+  const timeout = setTimeout(() => image.removeAttribute("src"), 8000);
+  return image.decode().then(() => image).finally(() => clearTimeout(timeout));
+}
+
+function svgImage(element, color) {
+  const svg = element.cloneNode(true);
+  svg.setAttribute("color", color);
+  svg.setAttribute("width", element.clientWidth || element.getBoundingClientRect().width);
+  svg.setAttribute("height", element.clientHeight || element.getBoundingClientRect().height);
+  svg.removeAttribute("style");
+  const blob = new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml" });
+  const url = URL.createObjectURL(blob);
+  return mapImage(url).finally(() => URL.revokeObjectURL(url));
+}
+
+function drawMapImage(context, image, width, height, cover) {
+  const factor = cover ? Math.max(width / image.naturalWidth, height / image.naturalHeight) : 0;
+  const imageWidth = factor ? image.naturalWidth * factor : width;
+  const imageHeight = factor ? image.naturalHeight * factor : height;
+  context.drawImage(image, (width - imageWidth) / 2, (height - imageHeight) / 2, imageWidth, imageHeight);
+}
+
+function paintMapLegend(context, width, height, fontFamily, entries) {
+  if (!entries.length) return;
+
+  const margin = 12;
+  const padding = 12;
+  const rowHeight = 32;
+  const gap = 20;
+  const avatarSize = 22;
+  const textX = entries.some(({ avatar }) => avatar) ? 53 : 23;
+  const rows = Math.max(1, Math.floor((height * 0.7 - padding * 2) / rowHeight));
+  const columns = [];
+  context.save();
+  context.font = `600 14px ${fontFamily}`;
+  context.textAlign = "left";
+  context.textBaseline = "middle";
+  for (let start = 0; start < entries.length; start += rows) {
+    const items = entries.slice(start, start + rows);
+    const textWidth = Math.max(...items.map(({ name }) => context.measureText(name).width));
+    columns.push({ items, width: textX + Math.ceil(textWidth) });
+  }
+  const panelWidth = 2 * padding + columns.reduce((sum, column) => sum + column.width, 0) +
+    (columns.length - 1) * gap;
+  const panelHeight = 2 * padding + Math.min(rows, entries.length) * rowHeight;
+  const inset = Math.min(margin, width / 8, height / 8);
+  const scale = Math.min(1, (width - inset * 2) / panelWidth, (height - inset * 2) / panelHeight);
+  context.translate(inset, inset);
+  context.scale(scale, scale);
+  context.fillStyle = "#000";
+  context.beginPath();
+  context.roundRect(0, 0, panelWidth, panelHeight, 8);
+  context.fill();
+
+  let x = padding;
+  for (const { items, width: columnWidth } of columns) {
+    items.forEach(({ name, color, avatar }, index) => {
+      const center = padding + (index + 0.5) * rowHeight;
+      context.fillStyle = color;
+      context.beginPath();
+      context.arc(x + 6, center, 5.5, 0, Math.PI * 2);
+      context.fill();
+      if (avatar) {
+        context.save();
+        context.translate(x + 21, center - avatarSize / 2);
+        context.beginPath();
+        context.arc(avatarSize / 2, avatarSize / 2, avatarSize / 2, 0, Math.PI * 2);
+        context.clip();
+        drawMapImage(context, avatar, avatarSize, avatarSize, true);
+        context.restore();
+      }
+      context.fillStyle = "#fff";
+      context.fillText(name, x + textX, center);
+    });
+    x += columnWidth + gap;
+  }
+  context.restore();
+}
+
+function paintMapViewport(container, notice, legend, { hideNames, hideAvatars }) {
+  if (!container) throw new Error("Map viewport unavailable");
+  const bounds = container.getBoundingClientRect();
+  if (!bounds.width || !bounds.height || getComputedStyle(container).visibility !== "visible") {
+    throw new Error("Map viewport unavailable");
+  }
+  const { width, height, left, top } = bounds;
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(devicePixelRatio || 1, 4096 / Math.max(width, height));
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Canvas unavailable");
+  context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+
+  const jobs = [];
+  const legendById = new Map(legend.map((entry) => [entry.id, entry]));
+  const intersects = (rect) => rect.width > 0 && rect.height > 0 &&
+    rect.right > left && rect.bottom > top && rect.left < bounds.right && rect.top < bounds.bottom;
+  const paint = (rect, opacity, draw) => {
+    context.save();
+    context.globalAlpha = opacity;
+    context.translate(rect.left - left, rect.top - top);
+    draw(rect.width, rect.height);
+    context.restore();
+  };
+  const visibleColor = (color) => color && color !== "transparent" && color !== "rgba(0, 0, 0, 0)";
+  const queue = (callback) => jobs.push(callback);
+  const queueImage = (source, rect, opacity, filter, cover = false, radius = 0) => {
+    jobs.push(Promise.resolve(source).then((image) => () => paint(rect, opacity, (w, h) => {
+      if (filter !== "none") context.filter = filter;
+      if (radius) {
+        context.beginPath();
+        context.roundRect(0, 0, w, h, radius);
+        context.clip();
+      }
+      drawMapImage(context, image, w, h, cover);
+    })));
+  };
+
+  const visit = (element, inheritedOpacity = 1, inheritedRadius = 0) => {
+    if (hideNames && element.matches(".maplibregl-popup,.leaflet-tooltip,.leaflet-popup,ha-tooltip")) return;
+    const style = getComputedStyle(element);
+    const opacity = inheritedOpacity * Number(style.opacity);
+    if (!opacity || style.display === "none" || style.visibility !== "visible") return;
+    const rect = element.getBoundingClientRect();
+    const radius = style.borderTopLeftRadius.endsWith("%")
+      ? Math.min(rect.width, rect.height) * parseFloat(style.borderTopLeftRadius) / 100
+      : parseFloat(style.borderTopLeftRadius) || 0;
+    if (intersects(rect)) {
+      if (element instanceof HTMLCanvasElement) {
+        const copy = document.createElement("canvas");
+        copy.width = element.width;
+        copy.height = element.height;
+        copy.getContext("2d").drawImage(element, 0, 0);
+        queueImage(copy, rect, opacity, style.filter);
+        return;
+      }
+      if (element instanceof HTMLImageElement) {
+        if (element.complete && element.naturalWidth) {
+          const src = element.currentSrc || element.src;
+          const remote = new URL(src).origin !== location.origin && /^https?:/.test(src);
+          queueImage(remote ? mapImage(src) : element, rect, opacity, style.filter);
+        }
+        return;
+      }
+      if (element instanceof SVGSVGElement) {
+        queueImage(svgImage(element, style.color), rect, opacity, style.filter);
+        return;
+      }
+
+      const { backgroundColor, backgroundImage, backgroundSize, filter } = style;
+      const sides = ["Top", "Right", "Bottom", "Left"].map((side) => ({
+        width: parseFloat(style[`border${side}Width`]),
+        color: style[`border${side}Color`],
+      }));
+      if (visibleColor(backgroundColor) || sides.some(({ width }) => width)) {
+        const tilted = element.matches(".tail,.cluster-bubble-tail");
+        const boxWidth = element.offsetWidth;
+        const boxHeight = element.offsetHeight;
+        queue(() => paint(rect, opacity, (w, h) => {
+          if (tilted) {
+            context.translate(w / 2, h / 2);
+            context.rotate(Math.PI / 4);
+            context.translate(-boxWidth / 2, -boxHeight / 2);
+            w = boxWidth;
+            h = boxHeight;
+          }
+          context.beginPath();
+          context.roundRect(0, 0, w, h, radius);
+          context.clip();
+          context.fillStyle = backgroundColor;
+          context.fillRect(0, 0, w, h);
+          if (sides.every((side) => side.width === sides[0].width && side.color === sides[0].color)) {
+            if (!sides[0].width) return;
+            context.strokeStyle = sides[0].color;
+            context.lineWidth = sides[0].width * 2;
+            context.stroke();
+          } else {
+            const [t, r, b, l] = sides;
+            for (const [side, x, y, sw, sh] of [
+              [t, 0, 0, w, t.width], [r, w - r.width, 0, r.width, h],
+              [b, 0, h - b.width, w, b.width], [l, 0, 0, l.width, h],
+            ]) {
+              context.fillStyle = side.color;
+              context.fillRect(x, y, sw, sh);
+            }
+          }
+        }));
+      }
+      const imageUrl = /^url\("(.*)"\)$/.exec(backgroundImage)?.[1];
+      if (imageUrl) {
+        queueImage(mapImage(imageUrl), rect, opacity, filter, backgroundSize === "cover",
+          radius || inheritedRadius);
+      } else if (element === container && element.classList.contains("space")) {
+        // HA's globe leaves the surrounding sky transparent in the GL canvas.
+        const [high, low, glow, haze, fade] = ["high", "low", "glow", "haze", "fade"]
+          .map((key) => style.getPropertyValue(`--ha-map-space-${key}`).trim());
+        if (high && low && glow && haze && fade) {
+          queue(() => paint(rect, opacity, (w, h) => {
+            const sky = context.createLinearGradient(0, 0, 0, h);
+            sky.addColorStop(0, high);
+            sky.addColorStop(1, low);
+            context.fillStyle = sky;
+            context.fillRect(0, 0, w, h);
+            const atmosphere = context.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.hypot(w, h) / 2);
+            atmosphere.addColorStop(0.18, glow);
+            atmosphere.addColorStop(0.24, haze);
+            atmosphere.addColorStop(0.34, fade);
+            context.fillStyle = atmosphere;
+            context.fillRect(0, 0, w, h);
+          }));
+        }
+      }
+    }
+
+    if ((hideNames || hideAvatars) && element.matches('[part~="marker"]')) {
+      const marker = element.getRootNode().host;
+      if (marker?.matches("ha-entity-marker")) {
+        const hasPicture = Boolean(marker.entityPicture || element.querySelector('[part~="picture"]'));
+        if (hasPicture ? hideAvatars : hideNames) {
+          const entry = legendById.get(marker.entityId);
+          if (intersects(rect)) {
+            const label = !hideNames && (entry?.name || marker.entityName);
+            const { color, fontFamily } = style;
+            queue(() => paint(rect, opacity, (w, h) => {
+              context.fillStyle = color;
+              if (label) {
+                context.font = `600 13px ${fontFamily}`;
+                context.textAlign = "center";
+                context.textBaseline = "middle";
+                context.fillText(label, w / 2, h / 2, w * 0.8);
+              } else {
+                context.fillStyle = entry?.color ?? marker.entityColor ?? color;
+                context.beginPath();
+                context.arc(w / 2, h / 2, Math.min(w, h) * 0.15, 0, Math.PI * 2);
+                context.fill();
+              }
+            }));
+          }
+          return;
+        }
+      }
+    }
+
+    const children = [...(element.shadowRoot ?? element).childNodes].flatMap((node) =>
+      node instanceof HTMLSlotElement ? node.assignedNodes({ flatten: true }) : [node]);
+    // Positioned marker wrappers and cluster tails use z-index for overlap.
+    const stack = (node) => {
+      if (node.nodeType !== Node.ELEMENT_NODE) return 0;
+      // The controls' positioned descendants stack above the map pane even
+      // though the control container itself has z-index: auto.
+      if (node.matches(".leaflet-control-container,.maplibregl-control-container")) return 10000;
+      return Number(getComputedStyle(node).zIndex) || 0;
+    };
+    children.sort((a, b) => stack(a) - stack(b));
+    for (const child of children) {
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        visit(child, opacity, radius);
+      } else if (child.nodeType === Node.TEXT_NODE && child.textContent.trim()) {
+        const range = document.createRange();
+        range.selectNodeContents(child);
+        const { fontStyle, fontWeight, fontSize, fontFamily, color, direction } = style;
+        const font = `${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`;
+        const drawText = (value, box) => {
+          if (!intersects(box)) return;
+          queue(() => paint(box, opacity, (w, h) => {
+            context.font = font;
+            context.fillStyle = color;
+            context.direction = direction;
+            context.textAlign = "left";
+            context.textBaseline = "alphabetic";
+            const { fontBoundingBoxAscent: ascent = h * 0.8, fontBoundingBoxDescent: descent = h * 0.2 } =
+              context.measureText(value);
+            context.fillText(value, 0, (h + ascent - descent) / 2);
+          }));
+        };
+        const value = child.textContent;
+        if (range.getClientRects().length <= 1) {
+          drawText(value.trim().replace(/\s+/g, " "), range.getBoundingClientRect());
+        } else {
+          // A long marker label can wrap. Keep the line breaks from the DOM.
+          let start = 0;
+          let offset = 0;
+          let lineTop;
+          const drawLine = (end) => {
+            range.setStart(child, start);
+            range.setEnd(child, end);
+            drawText(value.slice(start, end).trim().replace(/\s+/g, " "), range.getBoundingClientRect());
+          };
+          for (const character of value) {
+            range.setStart(child, offset);
+            range.setEnd(child, offset + character.length);
+            const box = range.getBoundingClientRect();
+            if (lineTop !== undefined && box.height && box.top !== lineTop) {
+              drawLine(offset);
+              start = offset;
+            }
+            if (box.height) lineTop = box.top;
+            offset += character.length;
+          }
+          drawLine(offset);
+        }
+      }
+    }
+  };
+
+  visit(container);
+  if (notice && !notice.hidden) visit(notice);
+  const attribution = container.querySelector(".maplibregl-ctrl-attrib-inner, .leaflet-control-attribution");
+  if (attribution?.textContent.trim() && !attribution.getBoundingClientRect().width) {
+    // Keep the map provider credit when the on-screen attribution is collapsed.
+    const credit = attribution.textContent.trim();
+    queue(() => {
+      context.font = "12px sans-serif";
+      const w = Math.min(width, context.measureText(credit).width + 12);
+      context.fillStyle = "#fffd";
+      context.fillRect(width - w, height - 20, w, 20);
+      context.fillStyle = "#222";
+      context.fillText(credit, width - w + 6, height - 6, w - 12);
+    });
+  }
+  if (legend.length) {
+    const { fontFamily } = getComputedStyle(container);
+    jobs.push(Promise.all(legend.map(async ({ name, color, picture }) => {
+      // Avatars are optional. A missing or inaccessible image still gets a label.
+      let avatar;
+      if (picture) {
+        try { avatar = await mapImage(picture); } catch { /* Keep the color and name. */ }
+      }
+      return { name, color, avatar };
+    })).then((entries) => () => paintMapLegend(context, width, height, fontFamily, entries)));
+  }
+  // Read layout and copy the WebGL buffer synchronously. Image decoding can
+  // finish later without reflecting a subsequent pan, zoom or playback frame.
+  return Promise.all(jobs).then(async (draws) => {
+    for (const draw of draws) draw();
+    return new Promise((resolve, reject) => canvas.toBlob((blob) =>
+      blob ? resolve(blob) : reject(new Error("PNG encoding failed")), "image/png"));
+  });
+}
+
 class LocationHistoryCard extends HTMLElement {
   #hass;
   #config;
@@ -722,6 +1236,7 @@ class LocationHistoryCard extends HTMLElement {
   #request = 0;
   #status = "";
   #mapError = false;
+  #savingMap = false;
   #animation;
   #playbackSpeed = 1;
   #lastTick;
@@ -825,6 +1340,29 @@ class LocationHistoryCard extends HTMLElement {
     play.addEventListener("click", () => this.#animation === undefined ? this.#start() : this.#pause());
     trails.addEventListener("change", () => this.#applyLines());
     fit.addEventListener("click", () => this.#fit(false));
+    const saveDialog = this.#nodes["save-map-dialog"];
+    const exportDialog = this.#nodes["export-dialog"];
+    this.#nodes["save-map"].addEventListener("click", () => {
+      if (!this.#nodes["save-map"].disabled && !saveDialog.open) saveDialog.showModal();
+    });
+    this.#nodes["export-trigger"].addEventListener("click", () => {
+      if (!this.#nodes["export-trigger"].disabled && !exportDialog.open) exportDialog.showModal();
+    });
+    this.#nodes["save-map-cancel"].addEventListener("click", () => saveDialog.close());
+    this.#nodes["export-cancel"].addEventListener("click", () => exportDialog.close());
+    this.#nodes["save-map-form"].addEventListener("submit", (event) => {
+      event.preventDefault();
+      saveDialog.close();
+      this.#saveMap({
+        hideNames: this.#nodes["map-hide-names"].checked,
+        hideAvatars: this.#nodes["map-hide-avatars"].checked,
+      });
+    });
+    this.#nodes["export-form"].addEventListener("submit", (event) => {
+      event.preventDefault();
+      exportDialog.close();
+      this.#exportTracks(this.#nodes["track-format"].value, this.#nodes["track-hide-names"].checked);
+    });
     refresh.addEventListener("click", () => {
       this.#attachMap();
       this.#loadHistory({ keepTime: true });
@@ -1001,6 +1539,7 @@ class LocationHistoryCard extends HTMLElement {
       this.#map.addEventListener("editing-available-changed", () => {
         this.#stopTrailStyling?.();
         this.#stopTrailStyling = this.isConnected ? styleTrailPoints(this.#map._engine) : undefined;
+        this.#updateSaveMapButton();
       });
       this.#nodes["map-area"].prepend(this.#map);
       this.#frame = undefined;
@@ -1149,8 +1688,82 @@ class LocationHistoryCard extends HTMLElement {
     this.#updateSpeed();
     this.#nodes.fit.label = text.fit;
     this.#nodes.refresh.label = text.refresh;
+    this.#nodes["save-map"].label = text.saveMap;
+    this.#nodes["export-trigger"].label = text.exportTracks;
+    this.#nodes["save-map-title"].textContent = text.saveMap;
+    this.#nodes["export-title"].textContent = text.exportTracks;
+    this.#nodes["map-names-label"].textContent = text.hideNames;
+    this.#nodes["map-avatars-label"].textContent = text.hideAvatars;
+    this.#nodes["track-names-label"].textContent = text.anonymousFiles;
+    this.#nodes["track-format-label"].textContent = text.format;
+    this.#nodes["save-map-cancel"].textContent = text.cancel;
+    this.#nodes["export-cancel"].textContent = text.cancel;
+    this.#nodes["save-map-confirm"].textContent = text.save;
+    this.#nodes["export-confirm"].textContent = text.download;
     this.#nodes["manage-entities"].querySelector("span").textContent = text.manage;
     this.#updatePlay();
+  }
+
+  #updateSaveMapButton() {
+    this.#nodes["save-map"].disabled = this.#savingMap || !this.#window || !this.#map?._engine;
+  }
+
+  async #saveMap({ hideNames, hideAvatars }) {
+    if (this.#savingMap || !this.#window || !this.#map?._engine) return;
+    const status = this.#nodes["export-status"];
+    status.textContent = "";
+    this.#savingMap = true;
+    this.#updateSaveMapButton();
+    this.#pause();
+    try {
+      const name = `location-history-map_${filenameTime(this.#clock, Math.floor(this.#cursor))}.png`;
+      const map = this.#map;
+      const blob = await readMapFrame(map, () => {
+        const legend = (this.#frame ?? []).filter(({ marker, trail }) => marker || trail?.length > 1)
+          .map(({ id }, index) => {
+            const picture = !hideAvatars && this.#markerPicture(id);
+            return {
+              id, name: hideNames ? this.#text.trackNumber(index + 1) : this.#name(id), color: this.#color(id),
+              picture: picture && (this.#hass.hassUrl?.(picture) ?? picture),
+            };
+          });
+        return paintMapViewport(map.shadowRoot.querySelector("#map"), this.#nodes.message, legend, { hideNames, hideAvatars });
+      });
+      if (this.isConnected) downloadFile(name, blob);
+    } catch {
+      status.textContent = this.#text.screenshotError;
+    } finally {
+      this.#savingMap = false;
+      this.#updateSaveMapButton();
+    }
+  }
+
+  #exportTracks(format, hideNames) {
+    if (this.#status || !this.#range || (format !== "csv" && format !== "kml")) return;
+    const status = this.#nodes["export-status"];
+    status.textContent = "";
+    const ids = this.#entities.filter((id) => this.#visible(id));
+    if (!ids.length) return;
+    try {
+      const { start, end } = this.#range;
+      const suffix = `${filenameTime(this.#clock, start)}_${filenameTime(this.#clock, end)}`;
+      const files = ids.map((id, index) => {
+        const day = this.#history.get(id)?.day ?? [];
+        const first = countThrough(day, start, false);
+        const last = countThrough(day, end);
+        const stem = hideNames ? `track-${String(index + 1).padStart(String(ids.length).length, "0")}` : id;
+        return { name: `${stem}_${suffix}.${format}`, contents: trackFile(day.slice(first, last), format) };
+      });
+      if (files.length === 1) {
+        const [{ name, contents }] = files;
+        const type = format === "csv" ? "text/csv;charset=utf-8" : "application/vnd.google-earth.kml+xml";
+        downloadFile(name, new Blob([contents], { type }));
+      } else {
+        downloadFile(`location-history_${suffix}_${format}.zip`, storedZip(files));
+      }
+    } catch {
+      status.textContent = this.#text.trackExportError;
+    }
   }
 
   #name(id) {
@@ -1555,6 +2168,8 @@ class LocationHistoryCard extends HTMLElement {
     nodes.refresh.disabled = this.#status === "loading";
     nodes.time.disabled = Boolean(this.#status);
     nodes.dates.disabled = this.#status === "loading";
+    nodes["export-trigger"].disabled = Boolean(this.#status) || !shown.length;
+    this.#updateSaveMapButton();
     if (!this.#map) {
       nodes.fit.disabled = true;
       return;
