@@ -80,6 +80,7 @@ template.innerHTML = `
     .field { gap: 6px; font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color); }
     .field ha-input { --ha-input-padding-bottom: 0px; }
     #date { inline-size: 9rem; }
+    #time { inline-size: 8.25rem; }
     #date-field[hidden], #dates[hidden] { display: none; }
     #dates { flex: 1 1 100%; min-inline-size: 0; max-inline-size: 100%; }
     #speed-button { --ha-button-border-radius: var(--ha-border-radius-md); }
@@ -171,6 +172,7 @@ template.innerHTML = `
         <h2 class="title" hidden></h2>
         <ha-date-range-picker id="dates" hidden></ha-date-range-picker>
         <div class="field" id="date-field"><span id="date-label"></span><ha-input id="date" appearance="outlined" type="date"></ha-input></div>
+        <div class="field"><span id="time-label"></span><ha-input id="time" appearance="outlined" type="time" step="1"></ha-input></div>
         <div class="playback-controls">
           <ha-button id="play" appearance="accent" size="s"><ha-icon slot="start"></ha-icon><span></span></ha-button>
           <ha-dropdown id="speed" placement="bottom-start">
@@ -253,6 +255,18 @@ function createClock(zone, locale) {
     window({ start, end }, now) {
       return { start, end, last: Math.max(start, Math.min(end - 1, now)) };
     },
+    atTime(key, value, { start, end }, cursor) {
+      if (!value) return undefined;
+      const target = value.length === 5 ? `${value}:00` : value;
+      const wanted = Date.parse(`${key}T${target}Z`) / 1000;
+      // Try offsets on both sides of a daylight-saving transition. For a repeated
+      // wall time, keep the occurrence closest to the current timeline position.
+      const offsets = new Set([start, end - 1].map((second) =>
+        Date.parse(`${dateAt(second)}T${timeAt(second)}Z`) / 1000 - second));
+      return [...offsets].map((offset) => wanted - offset)
+        .filter((second) => second >= start && second < end && timeAt(second) === target)
+        .sort((a, b) => Math.abs(a - cursor) - Math.abs(b - cursor))[0];
+    },
   };
 }
 
@@ -261,7 +275,7 @@ function countThrough(samples, second, inclusive = true) {
   let high = samples.length;
   while (low < high) {
     const mid = Math.floor((low + high) / 2);
-    const time = samples[mid].second;
+    const time = Math.floor(samples[mid].second);
     if (time < second || (inclusive && time === second)) low = mid + 1;
     else high = mid;
   }
@@ -664,6 +678,7 @@ class LocationHistoryCard extends HTMLElement {
   #view;
   #cursor;
   #range;
+  #recordedRange;
   #drag;
   #history = new Map();
   #entities = [];
@@ -710,7 +725,7 @@ class LocationHistoryCard extends HTMLElement {
       publish(this.#markerStates);
     });
 
-    const { date, dates, play, speed, trails, fit, refresh } = this.#nodes;
+    const { date, dates, time, play, speed, trails, fit, refresh } = this.#nodes;
     const timelineArea = this.#nodes["timeline-area"];
     date.addEventListener("change", () => {
       const today = this.#clock.dateAt(this.#now());
@@ -746,6 +761,19 @@ class LocationHistoryCard extends HTMLElement {
       this.#period = { start: this.#clock.day(startKey).start, end: this.#clock.day(endKey).end };
       this.#loadHistory();
     });
+    time.addEventListener("change", () => {
+      if (!this.#window) return;
+      const day = this.#clock.dateAt(this.#cursor);
+      const second = this.#clock.atTime(day, time.value, this.#clock.day(day), this.#cursor);
+      if (second === undefined) {
+        time.invalid = true;
+        time.value = this.#clock.timeAt(Math.floor(this.#cursor));
+        return;
+      }
+      this.#seek(second, { extendRange: true });
+    });
+    time.addEventListener("input", () => { time.invalid = false; });
+    time.addEventListener("focusin", () => this.#pause());
     speed.addEventListener("wa-select", (event) => {
       const selected = Number(event.detail.item.value);
       if (!speeds.includes(selected)) return;
@@ -759,7 +787,9 @@ class LocationHistoryCard extends HTMLElement {
       const kind = this.#drag?.kind;
       this.#drag = undefined;
       // Letting go of a start / end handle zooms the timeline (and the map) into the chosen stretch.
-      if (kind === "start" || kind === "end") this.#setView({ start: this.#range.start, last: this.#range.end });
+      if ((kind === "start" || kind === "end") && this.#range.end > this.#range.start) {
+        this.#setView({ start: this.#range.start, last: this.#range.end });
+      }
     });
     timelineArea.addEventListener("keydown", this.#handleTimelineKey);
     this.#nodes.timeline.addEventListener("blur", (event) => {
@@ -767,8 +797,8 @@ class LocationHistoryCard extends HTMLElement {
     });
     this.#nodes["reset-range"].addEventListener("click", () => {
       this.#pause();
-      this.#range = { start: this.#window.start, end: this.#window.last };
-      this.#setView({ start: this.#window.start, last: this.#window.last });
+      this.#range = { ...this.#defaultRange() };
+      this.#setView(this.#window);
     });
     play.addEventListener("click", () => this.#animation === undefined ? this.#start() : this.#pause());
     trails.addEventListener("change", () => this.#applyLines());
@@ -843,6 +873,7 @@ class LocationHistoryCard extends HTMLElement {
     const { entitiesChanged, defaultsChanged } = this.#syncEntities();
     if (zoneChanged) {
       this.#zone = zone;
+      this.#nodes.time.title = zone;
       this.#period = this.#clock.day(this.#clock.dateAt(this.#now()));
       if (this.isConnected) this.#loadHistory();
     } else if (this.isConnected && (entitiesChanged || (wasConnected === false && hass.connected))) {
@@ -960,33 +991,26 @@ class LocationHistoryCard extends HTMLElement {
     if (!this.#config || !this.#clock || !this.isConnected) return;
     const request = ++this.#request;
     this.#pause();
-    const oldCursor = this.#cursor;
-    const oldLast = this.#window?.last;
-    const oldRange = this.#range;
-    const oldView = this.#view;
     const now = this.#now();
+    const previousWindow = this.#window;
     this.#nodes.date.max = this.#clock.dateAt(now);
     this.#nodes.date.value = this.#clock.dateAt(this.#period.start);
     this.#syncDateRangePicker();
+    this.#nodes.time.invalid = false;
     this.#window = this.#clock.window(this.#period, now);
     const { start, end, last } = this.#window;
-    const rangeEnd = keepTime && oldRange && oldRange.end !== oldLast ? clamp(oldRange.end, start, last) : last;
-    this.#range = {
-      start: keepTime && oldRange ? clamp(oldRange.start, start, rangeEnd) : start,
-      end: rangeEnd,
-    };
-    // The timeline shows the whole period, or the stretch it was zoomed into (kept on refresh).
-    this.#view = {
-      start: keepTime && oldView ? clamp(oldView.start, start, this.#range.start) : start,
-      last: keepTime && oldView && oldView.last !== oldLast ? clamp(oldView.last, this.#range.end, last) : last,
-    };
-    // Start at the end of the range so every trail in it is drawn; Play replays from the start.
-    this.#cursor = keepTime && oldCursor !== undefined && oldCursor !== oldLast
-      ? clamp(oldCursor, this.#range.start, this.#range.end)
-      : this.#range.end;
+    if (!keepTime || !this.#range) {
+      this.#recordedRange = undefined;
+      this.#range = { start, end: last };
+      this.#view = this.#window;
+      this.#cursor = last;
+    } else if (this.#view === previousWindow) {
+      this.#view = this.#window;
+    }
     const entityIds = this.#entities;
     this.#status = entityIds.length ? "loading" : "";
     this.#history.clear();
+    if (!entityIds.length) this.#updateRecordedRange();
     this.#frame = undefined;
     this.#renderEntities();
     this.#renderMovement();
@@ -1013,6 +1037,7 @@ class LocationHistoryCard extends HTMLElement {
         const movement = movementIntervals(series.day, this.#config.movementThreshold);
         return [id, { ...series, movement }];
       }));
+      this.#updateRecordedRange();
       this.#status = "";
       this.#renderEntities();
       this.#renderMovement();
@@ -1025,13 +1050,52 @@ class LocationHistoryCard extends HTMLElement {
     }
   }
 
+  #defaultRange() {
+    return this.#recordedRange ?? { start: this.#window.start, end: this.#window.last };
+  }
+
+  #updateRecordedRange() {
+    let first = Infinity;
+    let last = -Infinity;
+    for (const { day } of this.#history.values()) {
+      if (!day.length) continue;
+      first = Math.min(first, day[0].second);
+      last = Math.max(last, day.at(-1).second);
+    }
+
+    const oldRecordedRange = this.#recordedRange;
+    const { start: oldStart, end: oldEnd } = this.#range;
+    const { start: dayStart, last: dayEnd } = this.#window;
+    this.#recordedRange = first <= last
+      ? { start: Math.floor(first), end: Math.floor(last) }
+      : undefined;
+    const defaults = this.#defaultRange();
+    // Keep manual adjustments on reload and follow new samples at automatic bounds.
+    const end = oldRecordedRange && oldEnd !== oldRecordedRange.end
+      ? clamp(oldEnd, dayStart, dayEnd) : defaults.end;
+    const start = oldRecordedRange && oldStart !== oldRecordedRange.start
+      ? clamp(oldStart, dayStart, end) : Math.min(defaults.start, end);
+    this.#range = { start, end };
+    this.#cursor = oldRecordedRange && this.#cursor !== oldRecordedRange.end
+      ? clamp(this.#cursor, start, end) : end;
+    if (this.#view !== this.#window) {
+      this.#view = {
+        start: Math.min(this.#view.start, start),
+        last: Math.max(this.#view.last, end),
+      };
+    }
+  }
+
   #updateLabels() {
     const text = this.#text;
     const title = String(this.#config?.title ?? "").trim();
     this.#nodes.title.textContent = title;
     this.#nodes.title.hidden = !title;
     this.#nodes["date-label"].textContent = text.date;
+    this.#nodes["time-label"].textContent = text.time;
     this.#nodes.date.accessibleLabel = text.date;
+    this.#nodes.time.accessibleLabel = text.time;
+    this.#nodes.time.validationMessage = text.invalidTime;
     this.#nodes.trails.textContent = text.trails;
     this.#nodes.timeline.setAttribute("aria-label", text.timeline);
     this.#nodes["range-start"].setAttribute("aria-label", text.rangeStart);
@@ -1262,8 +1326,9 @@ class LocationHistoryCard extends HTMLElement {
   }
 
   #limits(kind) {
-    if (kind === "start") return [this.#view.start, this.#range.end - 1];
-    if (kind === "end") return [this.#range.start + 1, this.#view.last];
+    const gap = this.#range.start === this.#range.end ? 0 : 1;
+    if (kind === "start") return [this.#view.start, this.#range.end - gap];
+    if (kind === "end") return [this.#range.start + gap, this.#view.last];
     return [this.#range.start, this.#range.end];
   }
 
@@ -1311,9 +1376,7 @@ class LocationHistoryCard extends HTMLElement {
     const fraction = clamp((event.clientX - bounds.left - this.#drag.offset) / bounds.width, 0, 1);
     const second = start + Math.round(fraction * (last - start));
     if (this.#drag.kind === "cursor") {
-      this.#range.start = Math.min(second, this.#range.start);
-      this.#range.end = Math.max(second, this.#range.end);
-      this.#seek(second);
+      this.#seek(second, { extendRange: true });
     } else {
       this.#setTimelineValue(this.#drag.kind, second);
     }
@@ -1335,18 +1398,29 @@ class LocationHistoryCard extends HTMLElement {
     this.#setTimelineValue(kind, targets[event.key]);
   };
 
-  #seek(second) {
+  #seek(second, { extendRange = false } = {}) {
     this.#pause();
+    if (extendRange) {
+      second = clamp(second, this.#window.start, this.#window.last);
+      this.#range.start = Math.min(second, this.#range.start);
+      this.#range.end = Math.max(second, this.#range.end);
+    }
     this.#cursor = clamp(second, this.#range.start, this.#range.end);
-    this.#renderFrame();
+    this.#nodes.time.invalid = false;
+    this.#nodes.time.value = this.#clock.timeAt(Math.floor(this.#cursor));
+    if (this.#cursor < this.#view.start || this.#cursor > this.#view.last) this.#setView(this.#window);
+    else this.#renderFrame();
   }
 
   #start() {
     if (!this.#window || this.#nodes.play.disabled) return;
-    if (this.#cursor >= this.#range.end) this.#cursor = this.#range.start;
+    if (this.#cursor >= this.#range.end || Math.floor(this.#cursor) === this.#recordedRange?.end) {
+      this.#cursor = this.#range.start;
+    }
     this.#lastTick = performance.now();
     this.#animation = requestAnimationFrame(this.#tick);
     this.#updatePlay();
+    this.#renderFrame();
   }
 
   #tick = (time) => {
@@ -1408,7 +1482,8 @@ class LocationHistoryCard extends HTMLElement {
       control.setAttribute("aria-valuenow", String(value));
       control.setAttribute("aria-valuetext", label);
     }
-    nodes["reset-range"].disabled = disabled || (start === this.#window.start && end === this.#window.last &&
+    const defaults = this.#defaultRange();
+    nodes["reset-range"].disabled = disabled || (start === defaults.start && end === defaults.end &&
       this.#view.start === this.#window.start && this.#view.last === this.#window.last);
   }
 
@@ -1417,6 +1492,7 @@ class LocationHistoryCard extends HTMLElement {
     const { start, last } = this.#window;
     const now = Math.floor(this.#cursor);
     const nodes = this.#nodes;
+    if (nodes.time !== this.shadowRoot.activeElement) nodes.time.value = this.#clock.timeAt(now);
     this.#renderTimeline(now, Boolean(this.#status) || last <= start);
 
     const shown = this.#entities.filter((id) => this.#visible(id));
@@ -1439,14 +1515,16 @@ class LocationHistoryCard extends HTMLElement {
     });
     const hasHistory = entries.some((entry) => entry.hasHistory);
     const hasPosition = entries.some(({ marker }) => marker);
-    if (!hasHistory && this.#animation !== undefined) this.#pause();
+    const hasDaySamples = entries.some(({ day }) => day.length);
+    if (!hasDaySamples && this.#animation !== undefined) this.#pause();
     const status = this.#mapError ? "mapError" : this.#status ||
       (!this.#entities.length ? "noEntities" :
         !shown.length ? "hidden" : !hasHistory ? "noHistory" : !hasPosition ? "noPosition" : "");
     nodes.message.textContent = this.#text[status] ?? "";
     nodes.message.hidden = !status;
-    nodes.play.disabled = !hasHistory || this.#range.end <= this.#range.start || Boolean(this.#status);
+    nodes.play.disabled = !hasDaySamples || this.#range.end <= this.#range.start || Boolean(this.#status);
     nodes.refresh.disabled = this.#status === "loading";
+    nodes.time.disabled = Boolean(this.#status);
     nodes.dates.disabled = this.#status === "loading";
     if (!this.#map) {
       nodes.fit.disabled = true;

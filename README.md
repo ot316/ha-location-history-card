@@ -61,6 +61,10 @@ Person and device tracker markers show the entity's current Home Assistant avata
 
 When an entity has no current name, the card can use the name saved with its location history. Nearby markers cluster together. Select a cluster to reach its members, including people recorded at the same location.
 
+The date range picker defaults to today in Home Assistant’s configured time zone. Choose a preset or select dates on the calendar. **Time** jumps to a specific time on the date shown at the playhead. The playback handles start at the earliest and latest recorded positions across tracked entities in the selected dates. The playhead opens at the latest position. From there, **Play** starts again at the current left handle.
+
+The card loads the internal `ha-date-range-picker` component through Home Assistant’s Energy date selection card. If the component cannot load, the card uses a single-day date field and logs a warning in the browser console.
+
 Drag anywhere in the timeline to seek. Drag either orange handle to trim playback, or move the playhead beyond a handle to extend the range. Faded tracks give context outside the range. **Fit selected time range** frames the recorded points within the range for the visible entities.
 
 You can optionally add these card settings:
@@ -74,10 +78,6 @@ excluded_people:
 movement_threshold: 50
 show_trails: true
 ```
-
-Use the date range picker above the timeline to choose one day or many (Today, Yesterday, This week and the other presets, or any dates on the calendar). All trails in the range are drawn at once; press **Play** to replay them from the start of the range.
-
-The date range picker and timeline use the time zone configured in Home Assistant. The card loads the internal `ha-date-range-picker` component through Home Assistant’s Energy date selection card. If the component cannot load, the card uses a single-day date field and logs a warning in the browser console.
 
 `movement_threshold` is the minimum displacement in metres used to identify movement periods on the timeline. The map draws consecutive distinct Recorder positions with straight lines. The available dates and coordinates depend on your Recorder retention and what your trackers report.
 
