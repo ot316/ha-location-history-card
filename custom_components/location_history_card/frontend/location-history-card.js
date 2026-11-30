@@ -641,6 +641,72 @@ function fitPanelToViewport(card) {
   return stop;
 }
 
+const unavailableAppleFindArchives = new WeakSet();
+
+async function loadLocationRows(hass, entityIds, start, end) {
+  const iso = (second) => new Date(second * 1000).toISOString();
+  let recorded = {};
+  let recorderError;
+  try {
+    recorded = await hass.callWS({
+      type: "history/history_during_period",
+      // Keep Recorder's synthetic start state just before the visible period.
+      start_time: new Date(start * 1000 - 1).toISOString(),
+      end_time: iso(end),
+      entity_ids: entityIds,
+      include_start_time_state: true,
+      significant_changes_only: false,
+      minimal_response: false,
+      no_attributes: false,
+    });
+  } catch (error) {
+    recorderError = error;
+  }
+
+  const connection = hass.connection ?? hass;
+  if (!hass.config?.components?.includes("apple_find") || unavailableAppleFindArchives.has(connection)) {
+    if (recorderError) throw recorderError;
+    return recorded;
+  }
+
+  const gaps = new Map();
+  for (const id of entityIds) {
+    const links = hass.states[id]?.attributes.device_trackers;
+    const tracker = isTracker(id) ? id : Array.isArray(links) && links.length === 1 ? links[0] : undefined;
+    if (!isTracker(tracker)) continue;
+    const rows = recorded[id] ?? [];
+    const first = rows.find((row) => Number.isFinite(row.lu ?? row.lc) && hasCoordinates(row.a));
+    const cutoff = first ? first.lu ?? first.lc : end;
+    if (cutoff > start) gaps.set(id, { tracker, cutoff });
+  }
+  let restored = false;
+  if (gaps.size) {
+    const trackers = [...new Set([...gaps.values()].map(({ tracker }) => tracker))];
+    const cutoff = Math.max(...[...gaps.values()].map((gap) => gap.cutoff));
+    try {
+      const archive = await hass.callWS({
+        type: "apple_find/location_history",
+        start_time: iso(start),
+        end_time: iso(cutoff),
+        entity_ids: trackers,
+      });
+      for (const [id, gap] of gaps) {
+        const older = (archive[gap.tracker] ?? []).filter((row) => row.lu < gap.cutoff);
+        if (!older.length) continue;
+        recorded[id] = [...older, ...(recorded[id] ?? [])];
+        restored = true;
+      }
+    } catch (error) {
+      if (error?.code === "apple_find_archive_unavailable" && !unavailableAppleFindArchives.has(connection)) {
+        unavailableAppleFindArchives.add(connection);
+        console.warn("[location-history-card] Apple Find SQLite archive unavailable. Using Home Assistant Recorder.");
+      }
+    }
+  }
+  if (recorderError && !restored) throw recorderError;
+  return recorded;
+}
+
 function toSamples(rows, start) {
   const locations = [];
   for (const row of rows) {
@@ -1666,18 +1732,7 @@ class LocationHistoryCard extends HTMLElement {
     if (!entityIds.length) return;
 
     try {
-      const result = await this.#hass.callWS({
-        type: "history/history_during_period",
-        // Recorder dates the preceding state at the query start. Offset the
-        // start by 1 ms so this baseline can never turn into a midnight trail point.
-        start_time: new Date(start * 1000 - 1).toISOString(),
-        end_time: new Date(Math.min(end, now + 1) * 1000).toISOString(),
-        entity_ids: entityIds,
-        include_start_time_state: true,
-        significant_changes_only: false,
-        minimal_response: false,
-        no_attributes: false,
-      });
+      const result = await loadLocationRows(this.#hass, entityIds, start, Math.min(end, now + 1));
       if (request !== this.#request) return;
       const following = background && this.#atLiveEnd();
       const { last } = this.#window;
