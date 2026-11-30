@@ -663,7 +663,7 @@ async function loadLocationRows(hass, entityIds, start, end) {
   }
 
   const connection = hass.connection ?? hass;
-  if (unavailableAppleFindArchives.has(connection)) {
+  if (!hass.config?.components?.includes("apple_find") || unavailableAppleFindArchives.has(connection)) {
     if (recorderError) throw recorderError;
     return recorded;
   }

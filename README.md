@@ -87,7 +87,7 @@ show_trails: true
 
 ## Apple Find location archive
 
-The card loads Home Assistant Recorder history first. If the selected date range starts before the first available Recorder position, the card can fill that portion from the local archive in a compatible [Apple Find](https://github.com/tellok/ha-apple-find) installation. It works for Apple Find trackers and people linked to a single Apple Find tracker. Install compatible versions of both integrations to use the archive. Recorder history is available independently of Apple Find.
+Home Assistant Recorder is the card's default history source. [Apple Find](https://github.com/tellok/ha-apple-find) is optional. When a compatible Apple Find integration is already loaded, the card can fill the earlier part of a selected range that Recorder does not cover. This works for Apple Find trackers and people linked to a single Apple Find tracker.
 
 If Apple Find reports that its database is unavailable, the card logs one warning in the browser console and uses Recorder alone for the rest of that dashboard session. Reload the dashboard after Apple Find's archive is available again.
 
