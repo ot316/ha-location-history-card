@@ -83,6 +83,12 @@ movement_threshold: 50
 show_trails: true
 ```
 
-`movement_threshold` is the minimum displacement in metres used to identify movement periods on the timeline. The map draws consecutive distinct Recorder positions with straight lines. The available dates and coordinates depend on your Recorder retention and what your trackers report.
+`movement_threshold` is the minimum displacement in metres used to identify movement periods on the timeline. The map draws consecutive distinct positions with straight lines.
+
+## Apple Find location archive
+
+The card loads Home Assistant Recorder history first. If the selected date range starts before the first available Recorder position, the card can fill that portion from the local archive in a compatible [Apple Find](https://github.com/tellok/ha-apple-find) installation. It works for Apple Find trackers and people linked to a single Apple Find tracker. Install compatible versions of both integrations to use the archive. Recorder history is available independently of Apple Find.
+
+If Apple Find reports that its database is unavailable, the card logs one warning in the browser console and uses Recorder alone for the rest of that dashboard session. Reload the dashboard after Apple Find's archive is available again.
 
 Licensed under the [MIT License](LICENSE).
