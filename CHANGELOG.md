@@ -1,5 +1,16 @@
 # ha-location-history-card
 
+## 1.3.0
+
+### Minor Changes
+
+- 5d7c648: Keep visible location markers in view during playback. Pan when they leave the map and zoom out when their spread needs more room. Arrange the date picker alongside the playback controls when space allows, adapt timeline ticks to the displayed span, and keep playback speed consistent across date ranges.
+
+### Patch Changes
+
+- b9147c7: Keep avatars and name markers within the map when scrubbing the timeline or jumping to a time, including while playback is paused.
+- 5d7c648: Keep the playhead between the inner edges of the playback handles. At their outermost positions, those edges align with the first and last seconds of the selected dates.
+
 ## 1.2.1
 
 ### Patch Changes

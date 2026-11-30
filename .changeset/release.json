@@ -1,13 +1,14 @@
 {
   "unit": "ha-location-history-card",
-  "base": "25e084cbebdc61c0c6c0393d85b782a89e9e9a37",
-  "old": "1.2.0",
-  "new": "1.2.1",
-  "bump": "patch",
-  "tag": "v1.2.1",
+  "base": "3d348811be2d415544f1bb3a7de519e80a90427c",
+  "old": "1.2.1",
+  "new": "1.3.0",
+  "bump": "minor",
+  "tag": "v1.3.0",
   "asset": "location_history_card.zip",
   "changesets": {
-    ".changeset/date-picker-placement.md": "d050c590f07d8e8a943d289e282875de9d8f17c6",
-    ".changeset/playback-interval.md": "701ebee4bfe827ce4d50685caf21613a6dd8c397"
+    ".changeset/map-follow-on-seek.md": "cfd52be441406615e87fe8252aa0b5be6a7f1705",
+    ".changeset/playback-map-follow.md": "d48469c7a8f67f8df24f506fbd50309164008895",
+    ".changeset/playhead-bounds.md": "2de5fd61a4c2d28c4fbf126fff465a26e5652afe"
   }
 }
