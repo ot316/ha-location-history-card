@@ -61,11 +61,11 @@ Person and device tracker markers show the entity's current Home Assistant avata
 
 When an entity has no current name, the card can use the name saved with its location history. Nearby markers cluster together. Select a cluster to reach its members, including people recorded at the same location.
 
-The date range picker defaults to today in Home Assistant’s configured time zone. Choose a preset or select dates on the calendar. **Time** jumps to a specific time on the date shown at the playhead. The playback handles start at the earliest and latest recorded positions across tracked entities in the selected dates. The playhead opens at the latest position. From there, **Play** starts again at the current left handle.
+The date range picker defaults to today in Home Assistant’s configured time zone. Choose a preset or select dates on the calendar. **Time** jumps to a specific time on the date shown at the playhead. The playback handles start at the first and last detected movement among visible tracks. If there is no detected movement, they use the first and last recorded positions on the visible tracks. The playhead opens at the latest recorded position.
 
 The card loads the internal `ha-date-range-picker` component through Home Assistant’s Energy date selection card. If the component cannot load, the card uses a single-day date field and logs a warning in the browser console.
 
-Drag anywhere in the timeline to seek. Drag either orange handle to trim playback, or move the playhead beyond a handle to extend the range. Faded tracks give context outside the range. **Fit selected time range** frames the recorded points within the range for the visible entities.
+Drag either orange handle to choose the playback interval within the dates shown on the timeline. Drag the playhead or enter a time to inspect any point in those dates. When the playhead is outside the playback interval, at its end, or at the latest recorded position, **Play** starts from the left handle. The reset button restores the default handles. Faded tracks give context outside the playback interval. **Fit selected time range** frames the recorded points within the interval for the visible entities.
 
 You can optionally add these card settings:
 
