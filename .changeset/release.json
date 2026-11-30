@@ -1,12 +1,15 @@
 {
   "unit": "ha-location-history-card",
-  "base": "b2fee25ea84c566b0e2ca296abf95c1df61fe42b",
-  "old": "1.1.0",
-  "new": "1.1.1",
-  "bump": "patch",
-  "tag": "v1.1.1",
+  "base": "8c28da71424375591fe23be1786fa717ad24ae73",
+  "old": "1.1.1",
+  "new": "1.2.0",
+  "bump": "minor",
+  "tag": "v1.2.0",
   "asset": "location_history_card.zip",
   "changesets": {
-    ".changeset/tracker-marker-names.md": "12916a7b2214e3e8d9d3a5f1d7fdb4687264d645"
+    ".changeset/date-range-picker.md": "04dabb766349b2e686334049b48bf982e3478244",
+    ".changeset/recorded-playback-bounds.md": "1239b338d28c49219bdf37ffc24d5e61c971268b",
+    ".changeset/show-paths.md": "0c88d08e7f267bb7a6ce87671852cfd2dfaf51af",
+    ".changeset/zoom-playback-range.md": "26cc69864e6eeaf62d5eb25d48d141d8d049602f"
   }
 }
