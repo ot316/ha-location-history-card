@@ -716,6 +716,7 @@ class LocationHistoryCard extends HTMLElement {
   #markerStates = {};
   #provideStates;
   #map;
+  #cameraFollow;
   #stopTrailStyling;
   #frame;
   #request = 0;
@@ -959,6 +960,7 @@ class LocationHistoryCard extends HTMLElement {
     this.#tickResize.disconnect();
     this.#stopTrailStyling?.();
     this.#stopTrailStyling = undefined;
+    this.#cancelCameraFollow();
     this.#pause();
     this.#drag = undefined;
     this.#request++;
@@ -1014,6 +1016,7 @@ class LocationHistoryCard extends HTMLElement {
     if (!this.#config || !this.#clock || !this.isConnected) return;
     const request = ++this.#request;
     this.#pause();
+    this.#cancelCameraFollow();
     const now = this.#now();
     const followLatest = !this.#range || this.#cursor === clamp(
       this.#latestPosition ?? this.#window.last, this.#range.start, this.#range.end,
@@ -1652,6 +1655,15 @@ class LocationHistoryCard extends HTMLElement {
 
   #keepMarkersInView(entries) {
     const engine = this.#map._engine;
+    const map = engine?._map;
+    const leaflet = engine?.leafletMap;
+    const camera = map ?? leaflet;
+    if (this.#cameraFollow && this.#cameraFollow.camera === camera) {
+      this.#cameraFollow.pending = true;
+      return;
+    }
+    if (this.#cameraFollow) this.#cancelCameraFollow();
+
     const view = engine?.getView?.();
     const { clientWidth: width, clientHeight: height } = this.#nodes["map-area"];
     if (!view || !engine.fitBounds || !width || !height) return;
@@ -1660,29 +1672,81 @@ class LocationHistoryCard extends HTMLElement {
     if (!points.length) return;
     // Choose the nearest copy of each point in a wrapped map.
     const nearView = points.map(([lat, lng]) => [lat, lng + 360 * Math.round((view.center[1] - lng) / 360)]);
-
+    const pixels = nearView.map(([lat, lng]) =>
+      map?.project?.([lng, lat]) ?? leaflet?.latLngToContainerPoint?.([lat, lng]));
     const markerSize = parseFloat(getComputedStyle(this.#map).getPropertyValue("--ha-marker-size")) || 48;
-    // A floating marker extends above its geographic anchor, and a cluster is wider.
-    const halfWidth = Math.max(markerSize / 2 + 4, Math.min(points.length, 4) * 18 + 6);
-    const side = Math.min(halfWidth, width / 2 - 1);
-    const top = Math.min(markerSize + 22, height * 0.75);
+    // Include the marker footprint before adding room around the avatars and names.
+    const side = Math.min(Math.max(markerSize / 2 + 4, Math.min(points.length, 4) * 18 + 6), width * 0.45);
+    const top = Math.min(markerSize + 22, height * 0.65);
     const bottom = Math.min(12, height * 0.1);
-    const map = engine._map;
-    const leaflet = engine.leafletMap;
-    const fits = ([lat, lng]) => {
-      const pixel = map?.project?.([lng, lat]) ?? leaflet?.latLngToContainerPoint?.([lat, lng]);
-      if (!pixel) return engine.containsLocation?.([lat, lng]) ?? true;
-      return pixel.x >= side && pixel.x <= width - side && pixel.y >= top && pixel.y <= height - bottom;
-    };
-    if (nearView.every(fits)) return;
+    const extraX = Math.min(64, width * 0.08, (width - 2 * side) / 4);
+    const extraY = Math.min(64, height * 0.09, (height - top - bottom) / 4);
 
-    // Keep the zoom when the markers fit together, and zoom out only as needed.
+    let offset;
+    if (pixels.every(Boolean)) {
+      const xs = pixels.map(({ x }) => x);
+      const ys = pixels.map(({ y }) => y);
+      const left = Math.min(...xs);
+      const right = Math.max(...xs);
+      const upper = Math.min(...ys);
+      const lower = Math.max(...ys);
+      const spareX = width - 2 * side - (right - left);
+      const spareY = height - top - bottom - (lower - upper);
+      // A tighter group can use the full margin. For a group that just fits,
+      // decrease the trigger margin so a pan does not repeatedly re-center it.
+      const triggerX = Math.min(16, extraX / 2, Math.max(0, spareX / 4));
+      const triggerY = Math.min(16, extraY / 2, Math.max(0, spareY / 4));
+      if (left >= side + triggerX && right <= width - side - triggerX &&
+          upper >= top + triggerY && lower <= height - bottom - triggerY) return;
+      if (spareX >= 0 && spareY >= 0 && camera?.panBy) {
+        offset = [(left + right - width) / 2, (upper + lower - height - top + bottom) / 2];
+      }
+    } else if (nearView.every((point) => engine.containsLocation?.(point))) {
+      return;
+    }
+
+    const animate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (animate && camera?.once && camera.off) this.#trackCameraFollow(camera);
+    if (offset) {
+      camera.panBy(offset, { animate, duration: map ? 380 : 0.38 });
+      return;
+    }
+
+    // Fit with extra room so markers do not land directly against the trigger zone.
     engine.fitBounds(compactFollowBounds(nearView, view.center[1]), {
       maxZoom: view.zoom,
       pad: 0,
-      animate: false,
-      padding: { top, right: side, bottom, left: side },
+      animate,
+      fly: Boolean(leaflet && animate),
+      padding: { top: top + extraY, right: side + extraX, bottom: bottom + extraY, left: side + extraX },
     });
+  }
+
+  #trackCameraFollow(camera) {
+    // Finish any earlier camera motion before listening for this transition.
+    camera.stop?.();
+    const transition = { camera, pending: false, cleanup: undefined };
+    const finish = () => queueMicrotask(() => {
+      if (this.#cameraFollow !== transition) return;
+      transition.cleanup();
+      this.#cameraFollow = undefined;
+      if (transition.pending && this.isConnected && this.#frame) this.#keepMarkersInView(this.#frame);
+    });
+    const timeout = setTimeout(finish, 4000);
+    transition.cleanup = () => {
+      clearTimeout(timeout);
+      camera.off("moveend", finish);
+    };
+    this.#cameraFollow = transition;
+    camera.once("moveend", finish);
+  }
+
+  #cancelCameraFollow() {
+    const transition = this.#cameraFollow;
+    if (!transition) return;
+    this.#cameraFollow = undefined;
+    transition.cleanup();
+    transition.camera.stop?.();
   }
 
   #fit(wholeDay) {
@@ -1697,7 +1761,10 @@ class LocationHistoryCard extends HTMLElement {
         for (let index = fitStart; index < fitEnd; index++) points.push(day[index].point);
       }
     }
-    if (points.length) this.#map.fitBounds(points, { pad: 0.18 });
+    if (points.length) {
+      this.#cancelCameraFollow();
+      this.#map.fitBounds(points, { pad: 0.18 });
+    }
   }
 }
 
