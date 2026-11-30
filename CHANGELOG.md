@@ -1,5 +1,12 @@
 # ha-location-history-card
 
+## 1.2.1
+
+### Patch Changes
+
+- 823c779: Open the desktop date range picker above its field so the calendar stays visible when the controls are near the bottom of the dashboard.
+- 823c779: Use recorded movement to set the default playback handles. Adjust the handles to trim playback while keeping the date range and timeline scale in place.
+
 ## 1.2.0
 
 ### Minor Changes
