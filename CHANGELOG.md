@@ -1,5 +1,14 @@
 # ha-location-history-card
 
+## 1.2.0
+
+### Minor Changes
+
+- 4707c7b: Choose one or more days with Home Assistant's date range picker. It opens on today in the Home Assistant time zone. The time field seeks within the day shown at the playhead. If the picker cannot load, the card offers a single-date field.
+- acfd629: Start each selected date range with the playback handles at the first and last recorded positions and the playhead at the last position. Press Play there to start from the current left handle.
+- ba93d30: The trail switch, now labelled "Show paths", switches between the recorded points joined by lines and the points on their own, instead of hiding the trail. Only the map's line layers are hidden, so it stays fast with many points.
+- 9aa83a3: Letting go of a playback range handle zooms the timeline and map into the selected stretch. The expand button restores the full date range and the default playback handles. Time ticks go down to 5 minutes.
+
 ## 1.1.1
 
 ### Patch Changes
