@@ -1,5 +1,11 @@
 # ha-location-history-card
 
+## 1.3.1
+
+### Patch Changes
+
+- 945dda7: Animate automatic map panning and zooming, and leave more space around avatars and name markers when fitting them into view.
+
 ## 1.3.0
 
 ### Minor Changes

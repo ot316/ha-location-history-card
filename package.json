@@ -1,6 +1,6 @@
 {
   "name": "ha-location-history-card",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "devDependencies": {
     "@changesets/cli": "3.0.3",
