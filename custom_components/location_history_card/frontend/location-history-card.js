@@ -20,7 +20,7 @@ const copy = {
     noPosition: "No recorded location at this time.", hidden: "Use an eye button to show a location.",
     config: "When provided, entities must be a list of person or device_tracker entities.",
     invalidTime: "This time does not exist on the selected date.",
-    rangeStart: "Playback start", rangeEnd: "Playback end", resetRange: "Zoom out to the whole period",
+    rangeStart: "Playback start", rangeEnd: "Playback end", resetRange: "Reset playback range",
     movement: "Recorded movement", noMovement: "No detected movement",
     thresholdError: "movement_threshold must be a positive number in meters.",
     noEntities: "No people or device trackers are available.",
@@ -39,7 +39,7 @@ const copy = {
     noPosition: "这个时间点还没有位置记录。", hidden: "点击眼睛按钮显示实体位置。",
     config: "entities 如有填写，必须是 person 或 device_tracker 实体列表。",
     invalidTime: "所选日期没有这个时间。",
-    rangeStart: "回放起点", rangeEnd: "回放终点", resetRange: "缩小到整个时段",
+    rangeStart: "回放起点", rangeEnd: "回放终点", resetRange: "重置回放范围",
     movement: "移动记录", noMovement: "未检测到移动",
     thresholdError: "movement_threshold 必须是以米为单位的正数。",
     noEntities: "没有可用的人员或设备追踪器。",
@@ -170,7 +170,7 @@ template.innerHTML = `
     <div class="controls">
       <div class="toolbar">
         <h2 class="title" hidden></h2>
-        <ha-date-range-picker id="dates" hidden></ha-date-range-picker>
+        <ha-date-range-picker id="dates" popover-placement="top-start" hidden></ha-date-range-picker>
         <div class="field" id="date-field"><span id="date-label"></span><ha-input id="date" appearance="outlined" type="date"></ha-input></div>
         <div class="field"><span id="time-label"></span><ha-input id="time" appearance="outlined" type="time" step="1"></ha-input></div>
         <div class="playback-controls">
@@ -187,7 +187,7 @@ template.innerHTML = `
           <ha-button id="manage-entities" appearance="outlined" variant="neutral" size="s" hidden>
             <ha-icon slot="start" icon="mdi:playlist-edit"></ha-icon><span></span>
           </ha-button>
-          <ha-icon-button id="reset-range"><ha-icon icon="mdi:arrow-expand-horizontal"></ha-icon></ha-icon-button>
+          <ha-icon-button id="reset-range"><ha-icon icon="mdi:restore"></ha-icon></ha-icon-button>
           <ha-icon-button id="refresh"><ha-icon icon="mdi:refresh"></ha-icon></ha-icon-button>
           <ha-icon-button id="fit"><ha-icon icon="mdi:image-filter-center-focus"></ha-icon></ha-icon-button>
         </div>
@@ -675,10 +675,10 @@ class LocationHistoryCard extends HTMLElement {
   #zone;
   #period;
   #window;
-  #view;
   #cursor;
   #range;
-  #recordedRange;
+  #playbackBounds;
+  #latestPosition;
   #drag;
   #history = new Map();
   #entities = [];
@@ -770,7 +770,7 @@ class LocationHistoryCard extends HTMLElement {
         time.value = this.#clock.timeAt(Math.floor(this.#cursor));
         return;
       }
-      this.#seek(second, { extendRange: true });
+      this.#seek(second);
     });
     time.addEventListener("input", () => { time.invalid = false; });
     time.addEventListener("focusin", () => this.#pause());
@@ -783,14 +783,7 @@ class LocationHistoryCard extends HTMLElement {
     timelineArea.addEventListener("pointerdown", this.#startDrag);
     timelineArea.addEventListener("pointermove", this.#moveDrag);
     timelineArea.addEventListener("pointerup", this.#moveDrag);
-    timelineArea.addEventListener("lostpointercapture", () => {
-      const kind = this.#drag?.kind;
-      this.#drag = undefined;
-      // Letting go of a start / end handle zooms the timeline (and the map) into the chosen stretch.
-      if ((kind === "start" || kind === "end") && this.#range.end > this.#range.start) {
-        this.#setView({ start: this.#range.start, last: this.#range.end });
-      }
-    });
+    timelineArea.addEventListener("lostpointercapture", () => { this.#drag = undefined; });
     timelineArea.addEventListener("keydown", this.#handleTimelineKey);
     this.#nodes.timeline.addEventListener("blur", (event) => {
       event.currentTarget.removeAttribute("data-pointer-focus");
@@ -798,7 +791,7 @@ class LocationHistoryCard extends HTMLElement {
     this.#nodes["reset-range"].addEventListener("click", () => {
       this.#pause();
       this.#range = { ...this.#defaultRange() };
-      this.#setView(this.#window);
+      this.#renderFrame();
     });
     play.addEventListener("click", () => this.#animation === undefined ? this.#start() : this.#pause());
     trails.addEventListener("change", () => this.#applyLines());
@@ -878,6 +871,8 @@ class LocationHistoryCard extends HTMLElement {
       if (this.isConnected) this.#loadHistory();
     } else if (this.isConnected && (entitiesChanged || (wasConnected === false && hass.connected))) {
       this.#loadHistory({ keepTime: true });
+    } else if ((defaultsChanged || preferencesChanged) && this.#window && !this.#status && this.#history.size) {
+      this.#updatePlaybackBounds();
     }
     if (languageChanged) {
       this.#renderMovement();
@@ -992,7 +987,7 @@ class LocationHistoryCard extends HTMLElement {
     const request = ++this.#request;
     this.#pause();
     const now = this.#now();
-    const previousWindow = this.#window;
+    const previousEnd = this.#latestPosition ?? this.#window?.last;
     this.#nodes.date.max = this.#clock.dateAt(now);
     this.#nodes.date.value = this.#clock.dateAt(this.#period.start);
     this.#syncDateRangePicker();
@@ -1000,17 +995,20 @@ class LocationHistoryCard extends HTMLElement {
     this.#window = this.#clock.window(this.#period, now);
     const { start, end, last } = this.#window;
     if (!keepTime || !this.#range) {
-      this.#recordedRange = undefined;
+      this.#playbackBounds = undefined;
+      this.#latestPosition = undefined;
       this.#range = { start, end: last };
-      this.#view = this.#window;
       this.#cursor = last;
-    } else if (this.#view === previousWindow) {
-      this.#view = this.#window;
+    } else {
+      this.#cursor = clamp(this.#cursor, start, last);
     }
     const entityIds = this.#entities;
     this.#status = entityIds.length ? "loading" : "";
     this.#history.clear();
-    if (!entityIds.length) this.#updateRecordedRange();
+    if (!entityIds.length) {
+      this.#latestPosition = undefined;
+      this.#updatePlaybackBounds();
+    }
     this.#frame = undefined;
     this.#renderEntities();
     this.#renderMovement();
@@ -1037,7 +1035,16 @@ class LocationHistoryCard extends HTMLElement {
         const movement = movementIntervals(series.day, this.#config.movementThreshold);
         return [id, { ...series, movement }];
       }));
-      this.#updateRecordedRange();
+      this.#latestPosition = undefined;
+      for (const { day } of this.#history.values()) {
+        if (!day.length) continue;
+        const second = Math.floor(day.at(-1).second);
+        this.#latestPosition = Math.max(this.#latestPosition ?? second, second);
+      }
+      if (!keepTime || previousEnd === undefined || Math.floor(this.#cursor) === previousEnd) {
+        this.#cursor = this.#latestPosition ?? last;
+      }
+      this.#updatePlaybackBounds();
       this.#status = "";
       this.#renderEntities();
       this.#renderMovement();
@@ -1051,39 +1058,43 @@ class LocationHistoryCard extends HTMLElement {
   }
 
   #defaultRange() {
-    return this.#recordedRange ?? { start: this.#window.start, end: this.#window.last };
+    return this.#playbackBounds ?? { start: this.#window.start, end: this.#window.last };
   }
 
-  #updateRecordedRange() {
-    let first = Infinity;
-    let last = -Infinity;
-    for (const { day } of this.#history.values()) {
-      if (!day.length) continue;
-      first = Math.min(first, day[0].second);
-      last = Math.max(last, day.at(-1).second);
+  #updatePlaybackBounds() {
+    let movementStart = Infinity;
+    let movementEnd = -Infinity;
+    let firstPosition = Infinity;
+    let lastPosition = -Infinity;
+    for (const [id, { day, movement }] of this.#history) {
+      if (!this.#visible(id) || !day.length) continue;
+      firstPosition = Math.min(firstPosition, day[0].second);
+      lastPosition = Math.max(lastPosition, day.at(-1).second);
+      if (!movement.length) continue;
+      movementStart = Math.min(movementStart, movement[0].start);
+      movementEnd = Math.max(movementEnd, movement.at(-1).end);
     }
 
-    const oldRecordedRange = this.#recordedRange;
-    const { start: oldStart, end: oldEnd } = this.#range;
-    const { start: dayStart, last: dayEnd } = this.#window;
-    this.#recordedRange = first <= last
-      ? { start: Math.floor(first), end: Math.floor(last) }
-      : undefined;
-    const defaults = this.#defaultRange();
-    // Keep manual adjustments on reload and follow new samples at automatic bounds.
-    const end = oldRecordedRange && oldEnd !== oldRecordedRange.end
-      ? clamp(oldEnd, dayStart, dayEnd) : defaults.end;
-    const start = oldRecordedRange && oldStart !== oldRecordedRange.start
-      ? clamp(oldStart, dayStart, end) : Math.min(defaults.start, end);
-    this.#range = { start, end };
-    this.#cursor = oldRecordedRange && this.#cursor !== oldRecordedRange.end
-      ? clamp(this.#cursor, start, end) : end;
-    if (this.#view !== this.#window) {
-      this.#view = {
-        start: Math.min(this.#view.start, start),
-        last: Math.max(this.#view.last, end),
-      };
+    const previous = this.#playbackBounds;
+    const { start, end } = this.#range;
+    const { start: windowStart, last: windowEnd } = this.#window;
+    let defaults = { start: windowStart, end: windowEnd };
+    if (movementStart <= movementEnd) {
+      defaults = { start: Math.floor(movementStart), end: Math.floor(movementEnd) };
+    } else if (firstPosition <= lastPosition) {
+      defaults = { start: Math.floor(firstPosition), end: Math.floor(lastPosition) };
     }
+    this.#playbackBounds = defaults;
+    // Keep manually chosen endpoints across reloads and visibility changes.
+    const manualStart = previous && start !== previous.start;
+    const manualEnd = previous && end !== previous.end;
+    const nextStart = manualStart ? clamp(start, windowStart, windowEnd) : defaults.start;
+    const nextEnd = manualEnd ? clamp(end, windowStart, windowEnd) : defaults.end;
+    this.#range = {
+      start: manualEnd ? Math.min(nextStart, nextEnd) : nextStart,
+      end: manualEnd ? nextEnd : Math.max(nextStart, nextEnd),
+    };
+    if (start !== this.#range.start || end !== this.#range.end) this.#pause();
   }
 
   #updateLabels() {
@@ -1169,6 +1180,7 @@ class LocationHistoryCard extends HTMLElement {
     const id = key.slice(this.#visibilityKey.length);
     if (value === "true" || value === "false") this.#visibilityOverrides.set(id, value === "true");
     else this.#visibilityOverrides.delete(id);
+    if (this.#window && !this.#status && this.#history.size) this.#updatePlaybackBounds();
     this.#renderEntities();
     this.#renderFrame();
   }
@@ -1183,6 +1195,7 @@ class LocationHistoryCard extends HTMLElement {
   #toggleVisibility(id) {
     const visible = !this.#visible(id);
     this.#visibilityOverrides.set(id, visible);
+    if (this.#window && !this.#status && this.#history.size) this.#updatePlaybackBounds();
     this.#renderEntities();
     this.#renderFrame();
     if (!this.#visibilityKey) return;
@@ -1262,13 +1275,12 @@ class LocationHistoryCard extends HTMLElement {
       const description = intervals.length ? this.#text.movement : this.#text.noMovement;
       track.title = `${this.#text[this.#status] ?? description} · ${threshold}`;
       track.setAttribute("aria-label", track.title);
-      const { start: viewStart, last: viewLast } = this.#view;
-      track.replaceChildren(...intervals.filter(({ start, end }) => end >= viewStart && start <= viewLast).map(({ start, end }) => {
+      track.replaceChildren(...intervals.map(({ start, end }) => {
         const segment = document.createElement("span");
         segment.className = "movement-segment";
-        const startPercent = this.#percent(start);
+        const startPercent = this.#percent(Math.floor(start));
         segment.style.left = `min(${startPercent}%, calc(100% - 2px))`;
-        segment.style.width = `${this.#percent(end) - startPercent}%`;
+        segment.style.width = `${this.#percent(Math.floor(end)) - startPercent}%`;
         const from = this.#display(start);
         const to = this.#display(end);
         segment.title = from === to ? from : `${from} – ${to}`;
@@ -1278,11 +1290,11 @@ class LocationHistoryCard extends HTMLElement {
   }
 
   #percent(second) {
-    const { start, last } = this.#view;
+    const { start, last } = this.#window;
     return last === start ? 0 : clamp((second - start) * 100 / (last - start), 0, 100);
   }
 
-  #multiDay() { return this.#view && this.#view.last - this.#view.start > 26 * 3600; }
+  #multiDay() { return this.#window && this.#window.last - this.#window.start > 26 * 3600; }
 
   #display(second) {
     return (this.#multiDay() ? this.#clock.displayDay : this.#clock.display).format(second * 1000);
@@ -1293,18 +1305,16 @@ class LocationHistoryCard extends HTMLElement {
     const grid = this.#nodes["tick-grid"];
     const width = grid.clientWidth;
     if (!width) return;
-    const { start, last } = this.#view;
+    const { start, last } = this.#window;
     const span = last - start;
     const hours = tickHours.find((step) => width * step * 3600 >= 72 * span);
     const period = (hours ?? 24) * 3600;
     const ticks = [];
-    // Ticks stay on the period's own hours (it starts at local midnight) when zoomed in.
-    const first = start + (period - (start - this.#window.start) % period) % period;
-    for (let second = first; second <= last; second += period) {
+    for (let second = start; second <= last; second += period) {
       const tick = document.createElement("div");
       tick.className = "time-tick";
       tick.style.left = `${this.#percent(second)}%`;
-      if (second === first || width * (last - second) >= 36 * span) {
+      if (second === start || width * (last - second) >= 36 * span) {
         const label = document.createElement("span");
         label.textContent = (period >= 86400 ? this.#clock.tickDay : this.#clock.tick).format(second * 1000);
         tick.append(label);
@@ -1314,22 +1324,11 @@ class LocationHistoryCard extends HTMLElement {
     grid.replaceChildren(...ticks);
   }
 
-  #setView(view) {
-    if (!this.#window) return;
-    const changed = view.start !== this.#view?.start || view.last !== this.#view?.last;
-    this.#view = view;
-    this.#cursor = clamp(this.#cursor, this.#range.start, this.#range.end);
-    this.#renderMovement();
-    this.#renderTicks();
-    this.#renderFrame();
-    if (changed) this.#fit(false);
-  }
-
   #limits(kind) {
     const gap = this.#range.start === this.#range.end ? 0 : 1;
-    if (kind === "start") return [this.#view.start, this.#range.end - gap];
-    if (kind === "end") return [this.#range.start + gap, this.#view.last];
-    return [this.#range.start, this.#range.end];
+    if (kind === "start") return [this.#window.start, this.#range.end - gap];
+    if (kind === "end") return [this.#range.start + gap, this.#window.last];
+    return [this.#window.start, this.#window.last];
   }
 
   #setTimelineValue(kind, second) {
@@ -1340,7 +1339,8 @@ class LocationHistoryCard extends HTMLElement {
     }
     if (this.#range[kind] === value) return;
     this.#range[kind] = value;
-    this.#seek(this.#cursor);
+    this.#pause();
+    this.#renderFrame();
   }
 
   #startDrag = (event) => {
@@ -1372,14 +1372,10 @@ class LocationHistoryCard extends HTMLElement {
     if (this.#drag?.pointerId !== event.pointerId) return;
     const bounds = this.#nodes.trim.getBoundingClientRect();
     if (!bounds.width) return;
-    const { start, last } = this.#view;
+    const { start, last } = this.#window;
     const fraction = clamp((event.clientX - bounds.left - this.#drag.offset) / bounds.width, 0, 1);
     const second = start + Math.round(fraction * (last - start));
-    if (this.#drag.kind === "cursor") {
-      this.#seek(second, { extendRange: true });
-    } else {
-      this.#setTimelineValue(this.#drag.kind, second);
-    }
+    this.#setTimelineValue(this.#drag.kind, second);
   };
 
   #handleTimelineKey = (event) => {
@@ -1398,23 +1394,18 @@ class LocationHistoryCard extends HTMLElement {
     this.#setTimelineValue(kind, targets[event.key]);
   };
 
-  #seek(second, { extendRange = false } = {}) {
+  #seek(second) {
     this.#pause();
-    if (extendRange) {
-      second = clamp(second, this.#window.start, this.#window.last);
-      this.#range.start = Math.min(second, this.#range.start);
-      this.#range.end = Math.max(second, this.#range.end);
-    }
-    this.#cursor = clamp(second, this.#range.start, this.#range.end);
+    this.#cursor = clamp(second, this.#window.start, this.#window.last);
     this.#nodes.time.invalid = false;
     this.#nodes.time.value = this.#clock.timeAt(Math.floor(this.#cursor));
-    if (this.#cursor < this.#view.start || this.#cursor > this.#view.last) this.#setView(this.#window);
-    else this.#renderFrame();
+    this.#renderFrame();
   }
 
   #start() {
     if (!this.#window || this.#nodes.play.disabled) return;
-    if (this.#cursor >= this.#range.end || Math.floor(this.#cursor) === this.#recordedRange?.end) {
+    if (this.#cursor < this.#range.start || this.#cursor >= this.#range.end ||
+        Math.floor(this.#cursor) === this.#latestPosition) {
       this.#cursor = this.#range.start;
     }
     this.#lastTick = performance.now();
@@ -1427,7 +1418,7 @@ class LocationHistoryCard extends HTMLElement {
     const elapsed = Math.min(250, time - this.#lastTick) / 1000;
     this.#lastTick = time;
     // At 1×, advance one historical minute per real second for each day shown.
-    const days = Math.max(1, Math.round((this.#view.last - this.#view.start) / 86400));
+    const days = Math.max(1, Math.round((this.#window.last - this.#window.start) / 86400));
     this.#cursor = Math.min(this.#range.end, this.#cursor + elapsed * 60 * days * this.#playbackSpeed);
     if (this.#cursor === this.#range.end) this.#pause();
     else this.#animation = requestAnimationFrame(this.#tick);
@@ -1483,8 +1474,7 @@ class LocationHistoryCard extends HTMLElement {
       control.setAttribute("aria-valuetext", label);
     }
     const defaults = this.#defaultRange();
-    nodes["reset-range"].disabled = disabled || (start === defaults.start && end === defaults.end &&
-      this.#view.start === this.#window.start && this.#view.last === this.#window.last);
+    nodes["reset-range"].disabled = disabled || (start === defaults.start && end === defaults.end);
   }
 
   #renderFrame() {
@@ -1505,7 +1495,7 @@ class LocationHistoryCard extends HTMLElement {
       return {
         id, trail, day,
         first: trail ? countThrough(trail, this.#range.start, false) : 0,
-        elapsed: trail ? countThrough(trail, now) : 0,
+        elapsed: trail ? countThrough(trail, Math.min(now, this.#range.end)) : 0,
         end: trail ? (this.#range.end === last ? trail.length : countThrough(trail, this.#range.end)) : 0,
         fitStart: countThrough(day, this.#range.start, false),
         fitEnd: countThrough(day, this.#range.end),
