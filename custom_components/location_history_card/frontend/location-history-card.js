@@ -3,6 +3,7 @@ const sampleColors = ["#007bc2", "#d45727", "#00866c", "#8856c9", "#b63477", "#6
 const speeds = [1, 5, 15, 60];
 const defaultMovementThreshold = 50;
 const maxMovementGap = 600;
+const historyRefreshInterval = 30_000;
 const secondsPerDay = 86400;
 const tickSteps = [
   1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800,
@@ -1209,6 +1210,48 @@ function paintMapViewport(container, notice, legend, { hideNames, hideAvatars })
   });
 }
 
+function watchMapView(element, isFollowingMarkers, onManualMove) {
+  const engine = element._engine;
+  const leaflet = engine?.leafletMap;
+  const map = engine?._map ?? leaflet;
+  if (!map) return undefined;
+
+  const onMove = ({ originalEvent }) => {
+    if (originalEvent || leaflet?.touchZoom?._zooming ||
+        (!isFollowingMarkers() && !element._isProgrammaticFit && !engine._resizing)) onManualMove();
+  };
+  map.on("dragstart", onManualMove);
+  map.on("boxzoomend", onManualMove);
+  map.on("movestart", onMove);
+  map.on("zoomstart", onMove);
+
+  // Leaflet 1.x drops the source event from camera changes. Capture its
+  // inputs too, so an ongoing animated fit cannot mask a manual zoom or pan.
+  const handlers = new AbortController();
+  if (leaflet) {
+    const container = leaflet.getContainer();
+    const options = { capture: true, passive: true, signal: handlers.signal };
+    container.addEventListener("wheel", onManualMove, options);
+    container.addEventListener("dblclick", onManualMove, options);
+    container.addEventListener("keydown", (event) => {
+      if (event.target === container && !event.altKey && !event.ctrlKey && !event.metaKey &&
+          ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "+", "=", "-"].includes(event.key)) {
+        onManualMove();
+      }
+    }, options);
+    container.addEventListener("click", (event) => {
+      if (event.target.closest(".leaflet-control-zoom a:not(.leaflet-disabled)")) onManualMove();
+    }, options);
+  }
+  return () => {
+    handlers.abort();
+    map.off("dragstart", onManualMove);
+    map.off("boxzoomend", onManualMove);
+    map.off("movestart", onMove);
+    map.off("zoomstart", onMove);
+  };
+}
+
 class LocationHistoryCard extends HTMLElement {
   #hass;
   #config;
@@ -1231,9 +1274,14 @@ class LocationHistoryCard extends HTMLElement {
   #provideStates;
   #map;
   #cameraFollow;
+  #movingMapForPlayback = false;
   #stopTrailStyling;
+  #stopWatchingMap;
+  #mapViewAdjusted = false;
   #frame;
   #request = 0;
+  #historyRefresh;
+  #liveEnd;
   #status = "";
   #mapError = false;
   #savingMap = false;
@@ -1271,6 +1319,9 @@ class LocationHistoryCard extends HTMLElement {
 
     const { date, dates, time, play, speed, trails, fit, refresh } = this.#nodes;
     const timelineArea = this.#nodes["timeline-area"];
+    date.addEventListener("focusin", () => {
+      if (this.#clock) date.max = this.#clock.dateAt(this.#now());
+    });
     date.addEventListener("change", () => {
       const today = this.#clock.dateAt(this.#now());
       if (!date.value || date.value > today) { date.value = this.#clock.dateAt(this.#period.start); return; }
@@ -1339,7 +1390,10 @@ class LocationHistoryCard extends HTMLElement {
     });
     play.addEventListener("click", () => this.#animation === undefined ? this.#start() : this.#pause());
     trails.addEventListener("change", () => this.#applyLines());
-    fit.addEventListener("click", () => this.#fit(false));
+    fit.addEventListener("click", () => {
+      this.#mapViewAdjusted = true;
+      this.#fit(false);
+    });
     const saveDialog = this.#nodes["save-map-dialog"];
     const exportDialog = this.#nodes["export-dialog"];
     this.#nodes["save-map"].addEventListener("click", () => {
@@ -1498,10 +1552,14 @@ class LocationHistoryCard extends HTMLElement {
     this.#tickResize.disconnect();
     this.#stopTrailStyling?.();
     this.#stopTrailStyling = undefined;
+    this.#stopWatchingMap?.();
+    this.#stopWatchingMap = undefined;
+    this.#mapViewAdjusted = false;
     this.#cancelCameraFollow();
     this.#pause();
     this.#drag = undefined;
     this.#request++;
+    clearTimeout(this.#historyRefresh);
   }
 
   #now() { return Math.floor(Date.now() / 1000); }
@@ -1538,7 +1596,14 @@ class LocationHistoryCard extends HTMLElement {
       this.#map.autoFit = false;
       this.#map.addEventListener("editing-available-changed", () => {
         this.#stopTrailStyling?.();
-        this.#stopTrailStyling = this.isConnected ? styleTrailPoints(this.#map._engine) : undefined;
+        this.#stopWatchingMap?.();
+        if (!this.isConnected) return;
+        this.#stopTrailStyling = styleTrailPoints(this.#map._engine);
+        this.#stopWatchingMap = watchMapView(
+          this.#map,
+          () => this.#movingMapForPlayback || Boolean(this.#cameraFollow),
+          () => { this.#mapViewAdjusted = true; },
+        );
         this.#updateSaveMapButton();
       });
       this.#nodes["map-area"].prepend(this.#map);
@@ -1551,41 +1616,53 @@ class LocationHistoryCard extends HTMLElement {
     }
   }
 
-  async #loadHistory({ keepTime = false } = {}) {
+  #atLiveEnd() {
+    return this.#range && this.#cursor === this.#range.end && this.#range.end === this.#liveEnd;
+  }
+
+  async #loadHistory({ keepTime = false, background = false } = {}) {
     if (!this.#config || !this.#clock || !this.isConnected) return;
+    clearTimeout(this.#historyRefresh);
     const request = ++this.#request;
-    this.#pause();
-    this.#cancelCameraFollow();
     const now = this.#now();
+    const { start, end } = this.#period;
+    const isLive = now >= start && now < end;
+    const entityIds = this.#entities;
+    const startAtLiveEnd = !background && isLive && (!keepTime || !this.#range || this.#atLiveEnd());
     const followLatest = !this.#range || this.#cursor === clamp(
       this.#latestPosition ?? this.#window.last, this.#range.start, this.#range.end,
     );
-    this.#nodes.date.max = this.#clock.dateAt(now);
-    this.#nodes.date.value = this.#clock.dateAt(this.#period.start);
-    this.#syncDateRangePicker();
-    this.#nodes.time.invalid = false;
-    this.#window = this.#clock.window(this.#period);
-    const { start, end, last } = this.#window;
-    if (!keepTime || !this.#range) {
-      this.#playbackBounds = undefined;
-      this.#latestPosition = undefined;
-      this.#range = { start, end: last };
-      this.#cursor = last;
-    } else {
-      this.#cursor = clamp(this.#cursor, start, last);
+    if (!background) {
+      this.#pause();
+      this.#cancelCameraFollow();
+      this.#nodes.date.max = this.#clock.dateAt(now);
+      this.#nodes.date.value = this.#clock.dateAt(start);
+      this.#syncDateRangePicker();
+      this.#nodes.time.invalid = false;
+      this.#window = this.#clock.window(this.#period);
+      const { last } = this.#window;
+      if (!keepTime || !this.#range) {
+        this.#playbackBounds = undefined;
+        this.#latestPosition = undefined;
+        this.#liveEnd = undefined;
+        this.#range = { start, end: last };
+        this.#cursor = last;
+      } else {
+        this.#cursor = clamp(this.#cursor, start, last);
+      }
+      this.#status = entityIds.length ? "loading" : "";
+      this.#history.clear();
+      if (!entityIds.length) {
+        this.#latestPosition = undefined;
+        this.#liveEnd = undefined;
+        this.#updatePlaybackBounds();
+      }
+      this.#frame = undefined;
+      this.#renderEntities();
+      this.#renderMovement();
+      this.#renderTicks();
+      this.#renderFrame();
     }
-    const entityIds = this.#entities;
-    this.#status = entityIds.length ? "loading" : "";
-    this.#history.clear();
-    if (!entityIds.length) {
-      this.#latestPosition = undefined;
-      this.#updatePlaybackBounds();
-    }
-    this.#frame = undefined;
-    this.#renderEntities();
-    this.#renderMovement();
-    this.#renderTicks();
-    this.#renderFrame();
     if (!entityIds.length) return;
 
     try {
@@ -1602,10 +1679,16 @@ class LocationHistoryCard extends HTMLElement {
         no_attributes: false,
       });
       if (request !== this.#request) return;
+      const following = background && this.#atLiveEnd();
+      const { last } = this.#window;
       this.#history = new Map(entityIds.map((id) => {
-        const series = toSamples(result[id] ?? [], start);
+        const rows = result[id] ?? [];
+        const signature = JSON.stringify(rows);
+        const previous = this.#history.get(id);
+        if (previous?.signature === signature) return [id, previous];
+        const series = toSamples(rows, start);
         const movement = movementIntervals(series.day, this.#config.movementThreshold);
-        return [id, { ...series, movement }];
+        return [id, { ...series, movement, signature }];
       }));
       this.#latestPosition = undefined;
       for (const { day } of this.#history.values()) {
@@ -1613,19 +1696,33 @@ class LocationHistoryCard extends HTMLElement {
         const second = Math.floor(day.at(-1).second);
         this.#latestPosition = Math.max(this.#latestPosition ?? second, second);
       }
-      if (!keepTime || followLatest) {
+      this.#updatePlaybackBounds({
+        preserveRange: background || (keepTime && isLive && Boolean(this.#playbackBounds)),
+        live: isLive || background,
+      });
+      if (startAtLiveEnd || (following && this.#liveEnd > this.#range.end)) {
+        this.#range.end = Math.max(this.#range.start, this.#liveEnd);
+        this.#cursor = this.#range.end;
+      } else if (!background && (!keepTime || (!isLive && followLatest))) {
         this.#cursor = this.#latestPosition ?? last;
       }
-      this.#updatePlaybackBounds();
+      if (background) this.#nodes.date.max = this.#clock.dateAt(this.#now());
       this.#status = "";
       this.#renderEntities();
       this.#renderMovement();
       this.#renderFrame();
-      this.#fit(true);
+      if (following && this.#atLiveEnd() && !this.#mapViewAdjusted) this.#fit(true, { onlyIfOutside: true });
+      if (!background && (!keepTime || !this.#mapViewAdjusted)) this.#fit(true);
     } catch {
-      if (request !== this.#request) return;
+      if (request !== this.#request || background) return;
       this.#status = "error";
       this.#renderFrame();
+    } finally {
+      if (request === this.#request && isLive) {
+        this.#historyRefresh = setTimeout(() => {
+          this.#loadHistory({ keepTime: true, background: true });
+        }, historyRefreshInterval);
+      }
     }
   }
 
@@ -1633,7 +1730,7 @@ class LocationHistoryCard extends HTMLElement {
     return this.#playbackBounds ?? { start: this.#window.start, end: this.#window.last };
   }
 
-  #updatePlaybackBounds() {
+  #updatePlaybackBounds({ preserveRange = false, live = this.#liveEnd !== undefined } = {}) {
     let movementStart = Infinity;
     let movementEnd = -Infinity;
     let firstPosition = Infinity;
@@ -1650,13 +1747,23 @@ class LocationHistoryCard extends HTMLElement {
     const previous = this.#playbackBounds;
     const { start, end } = this.#range;
     const { start: windowStart, last: windowEnd } = this.#window;
+    const hasMovement = movementStart <= movementEnd;
     let defaults = { start: windowStart, end: windowEnd };
-    if (movementStart <= movementEnd) {
+    if (hasMovement) {
       defaults = { start: Math.floor(movementStart), end: Math.floor(movementEnd) };
     } else if (firstPosition <= lastPosition) {
       defaults = { start: Math.floor(firstPosition), end: Math.floor(lastPosition) };
     }
+    if (live && !hasMovement) {
+      // Keep a stationary endpoint fixed until the first detected move.
+      const fallback = firstPosition <= lastPosition ? defaults.end : windowStart;
+      this.#liveEnd = (preserveRange ? this.#liveEnd : undefined) ?? fallback;
+      defaults = { start: Math.min(defaults.start, this.#liveEnd), end: this.#liveEnd };
+    } else {
+      this.#liveEnd = live ? defaults.end : undefined;
+    }
     this.#playbackBounds = defaults;
+    if (preserveRange) return;
     // Keep manually chosen endpoints across reloads and visibility changes.
     const manualStart = previous && start !== previous.start;
     const manualEnd = previous && end !== previous.end;
@@ -1992,7 +2099,7 @@ class LocationHistoryCard extends HTMLElement {
     if (this.#range[kind] === value) return;
     this.#range[kind] = value;
     this.#pause();
-    this.#renderFrame();
+    this.#renderFrame({ fromTimeline: true });
   }
 
   #startDrag = (event) => {
@@ -2050,7 +2157,7 @@ class LocationHistoryCard extends HTMLElement {
     this.#pause();
     this.#cursor = second;
     this.#nodes.time.invalid = false;
-    this.#renderFrame({ followPositions: true });
+    this.#renderFrame({ followPositions: true, fromTimeline: true });
     this.#nodes.time.value = this.#clock.timeAt(Math.floor(this.#cursor));
   }
 
@@ -2127,12 +2234,14 @@ class LocationHistoryCard extends HTMLElement {
     nodes["reset-range"].disabled = disabled || (start === defaults.start && end === defaults.end);
   }
 
-  #renderFrame({ followPositions = false } = {}) {
+  #renderFrame({ followPositions = false, fromTimeline = false } = {}) {
     if (!this.#window) return;
     const { start, last } = this.#window;
     const cursor = this.#cursor;
     this.#cursor = clamp(cursor, this.#range.start, this.#range.end);
     const now = Math.floor(this.#cursor);
+    // The controls select whole seconds, including samples within that second.
+    const sampleLimit = now + 1;
     const nodes = this.#nodes;
     if (nodes.time !== this.shadowRoot.activeElement) nodes.time.value = this.#clock.timeAt(now);
     this.#renderTimeline(now, Boolean(this.#status) || last <= start);
@@ -2141,16 +2250,16 @@ class LocationHistoryCard extends HTMLElement {
     const entries = shown.map((id) => {
       const series = this.#history.get(id);
       const day = series?.day ?? [];
-      const markerCount = countThrough(day, now);
+      const markerCount = countThrough(day, sampleLimit, false);
       const marker = day[markerCount - 1] ?? series?.baseline;
       const trail = series?.trail;
       return {
         id, trail, day,
         first: trail ? countThrough(trail, this.#range.start, false) : 0,
-        elapsed: trail ? countThrough(trail, Math.min(now, this.#range.end)) : 0,
-        end: trail ? (this.#range.end === last ? trail.length : countThrough(trail, this.#range.end)) : 0,
+        elapsed: trail ? countThrough(trail, sampleLimit, false) : 0,
+        end: trail ? (this.#range.end === last ? trail.length : countThrough(trail, this.#range.end + 1, false)) : 0,
         fitStart: countThrough(day, this.#range.start, false),
-        fitEnd: countThrough(day, this.#range.end),
+        fitEnd: countThrough(day, this.#range.end + 1, false),
         hasHistory: Boolean(day.length || series?.baseline),
         marker, picture: marker && this.#markerPicture(id),
       };
@@ -2232,7 +2341,7 @@ class LocationHistoryCard extends HTMLElement {
     nodes.fit.disabled = !entries.some(({ fitStart, fitEnd }) => fitEnd > fitStart);
     this.#frame = entries;
     if (followPositions || this.#animation !== undefined || cursor !== this.#cursor) {
-      this.#keepMarkersInView(entries);
+      this.#keepMarkersInView(entries, { fromTimeline });
     }
   }
 
@@ -2268,13 +2377,13 @@ class LocationHistoryCard extends HTMLElement {
     });
   }
 
-  #keepMarkersInView(entries) {
+  #keepMarkersInView(entries, { fromTimeline = false } = {}) {
     const engine = this.#map._engine;
     const map = engine?._map;
     const leaflet = engine?.leafletMap;
     const camera = map ?? leaflet;
     if (this.#cameraFollow && this.#cameraFollow.camera === camera) {
-      this.#cameraFollow.pending = true;
+      this.#cameraFollow.pending = { fromTimeline };
       return;
     }
     if (this.#cameraFollow) this.#cancelCameraFollow();
@@ -2322,30 +2431,38 @@ class LocationHistoryCard extends HTMLElement {
 
     const animate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (animate && camera?.once && camera.off) this.#trackCameraFollow(camera);
-    if (offset) {
-      camera.panBy(offset, { animate, duration: map ? 380 : 0.38 });
-      return;
-    }
+    if (fromTimeline) this.#mapViewAdjusted = false;
+    this.#movingMapForPlayback = true;
+    try {
+      if (offset) {
+        camera.panBy(offset, { animate, duration: map ? 380 : 0.38 });
+        return;
+      }
 
-    // Fit with extra room so markers do not land directly against the trigger zone.
-    engine.fitBounds(compactFollowBounds(nearView, view.center[1]), {
-      maxZoom: view.zoom,
-      pad: 0,
-      animate,
-      fly: Boolean(leaflet && animate),
-      padding: { top: top + extraY, right: side + extraX, bottom: bottom + extraY, left: side + extraX },
-    });
+      // Fit with extra room so markers do not land directly against the trigger zone.
+      engine.fitBounds(compactFollowBounds(nearView, view.center[1]), {
+        maxZoom: view.zoom,
+        pad: 0,
+        animate,
+        fly: Boolean(leaflet && animate),
+        padding: { top: top + extraY, right: side + extraX, bottom: bottom + extraY, left: side + extraX },
+      });
+    } finally {
+      this.#movingMapForPlayback = false;
+    }
   }
 
   #trackCameraFollow(camera) {
     // Finish any earlier camera motion before listening for this transition.
     camera.stop?.();
-    const transition = { camera, pending: false, cleanup: undefined };
+    const transition = { camera, pending: undefined, cleanup: undefined };
     const finish = () => queueMicrotask(() => {
       if (this.#cameraFollow !== transition) return;
       transition.cleanup();
       this.#cameraFollow = undefined;
-      if (transition.pending && this.isConnected && this.#frame) this.#keepMarkersInView(this.#frame);
+      if (transition.pending && this.isConnected && this.#frame) {
+        this.#keepMarkersInView(this.#frame, transition.pending);
+      }
     });
     const timeout = setTimeout(finish, 4000);
     transition.cleanup = () => {
@@ -2364,7 +2481,7 @@ class LocationHistoryCard extends HTMLElement {
     transition.camera.stop?.();
   }
 
-  #fit(wholeDay) {
+  #fit(wholeDay, { onlyIfOutside = false } = {}) {
     if (!this.#map || !this.#frame) return;
     const points = [];
     for (const { id, day, fitStart, fitEnd } of this.#frame) {
@@ -2376,7 +2493,7 @@ class LocationHistoryCard extends HTMLElement {
         for (let index = fitStart; index < fitEnd; index++) points.push(day[index].point);
       }
     }
-    if (points.length) {
+    if (points.length && (!onlyIfOutside || points.some((point) => !this.#map.containsLocation(point)))) {
       this.#cancelCameraFollow();
       this.#map.fitBounds(points, { pad: 0.18 });
     }
