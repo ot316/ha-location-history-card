@@ -1,15 +1,13 @@
 {
   "unit": "ha-location-history-card",
-  "base": "8c28da71424375591fe23be1786fa717ad24ae73",
-  "old": "1.1.1",
-  "new": "1.2.0",
-  "bump": "minor",
-  "tag": "v1.2.0",
+  "base": "25e084cbebdc61c0c6c0393d85b782a89e9e9a37",
+  "old": "1.2.0",
+  "new": "1.2.1",
+  "bump": "patch",
+  "tag": "v1.2.1",
   "asset": "location_history_card.zip",
   "changesets": {
-    ".changeset/date-range-picker.md": "04dabb766349b2e686334049b48bf982e3478244",
-    ".changeset/recorded-playback-bounds.md": "1239b338d28c49219bdf37ffc24d5e61c971268b",
-    ".changeset/show-paths.md": "0c88d08e7f267bb7a6ce87671852cfd2dfaf51af",
-    ".changeset/zoom-playback-range.md": "26cc69864e6eeaf62d5eb25d48d141d8d049602f"
+    ".changeset/date-picker-placement.md": "d050c590f07d8e8a943d289e282875de9d8f17c6",
+    ".changeset/playback-interval.md": "701ebee4bfe827ce4d50685caf21613a6dd8c397"
   }
 }
