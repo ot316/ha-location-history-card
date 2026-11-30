@@ -3,7 +3,12 @@ const sampleColors = ["#007bc2", "#d45727", "#00866c", "#8856c9", "#b63477", "#6
 const speeds = [1, 5, 15, 60];
 const defaultMovementThreshold = 50;
 const maxMovementGap = 600;
-const tickHours = [1 / 12, 1 / 6, 0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 24, 48, 72, 168, 336];
+const secondsPerDay = 86400;
+const tickSteps = [
+  1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800,
+  ...[1, 2, 3, 4, 6, 8, 12].map((hours) => hours * 3600),
+  ...[1, 2, 3, 7, 14].map((days) => days * secondsPerDay),
+];
 const visibilityEvent = `${tag}:visibility-changed`;
 const compactTrailPoint = { radius: 2.5, stroke: 0.5 };
 const markerLabelAttribute = "location_history_marker_label";
@@ -82,12 +87,12 @@ template.innerHTML = `
     #date { inline-size: 9rem; }
     #time { inline-size: 8.25rem; }
     #date-field[hidden], #dates[hidden] { display: none; }
-    #dates { flex: 1 1 100%; min-inline-size: 0; max-inline-size: 100%; }
+    #dates { min-inline-size: 0; max-inline-size: 100%; }
     #speed-button { --ha-button-border-radius: var(--ha-border-radius-md); }
     #speed-button ha-icon { --mdc-icon-size: 16px; }
     button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
-    .history-timeline { --label-width: clamp(108px, 16%, 175px); --trim-inset: 17px; min-width: 0;
-      padding-top: 18px; touch-action: pan-y; }
+    .history-timeline { --label-width: clamp(108px, 16%, 175px); --handle-width: 16px;
+      --trim-inset: calc(var(--handle-width) + 1px); min-width: 0; padding-top: 18px; touch-action: pan-y; }
     .timeline-plot { position: relative; isolation: isolate; }
     .timeline-reference { position: absolute; z-index: 1; inset-block: 0; inset-inline-end: var(--trim-inset);
       inset-inline-start: calc(var(--label-width) + var(--trim-inset)); pointer-events: none; }
@@ -116,7 +121,8 @@ template.innerHTML = `
       border-block: 2px solid var(--trim-color);
       background: color-mix(in srgb, var(--trim-color) 23%, var(--card-background-color)); pointer-events: none; }
     .trim-control { position: absolute; z-index: 2; padding: 0; border: 0; appearance: none; }
-    .trim-handle { top: 3px; bottom: 3px; width: 16px; background: var(--trim-color); cursor: ew-resize; }
+    .trim-handle { top: 3px; bottom: 3px; width: var(--handle-width); background: var(--trim-color); cursor: ew-resize; }
+    /* The selected time meets the inward-facing edge of each handle. */
     #range-start { left: var(--clip-start); transform: translateX(-100%); border-radius: 6px 0 0 6px; }
     #range-end { left: var(--clip-end); border-radius: 0 6px 6px 0; }
     .trim-handle::before { content: ""; display: block; margin: auto; width: 3px; height: 12px;
@@ -230,6 +236,7 @@ function createClock(zone, locale) {
     timeZone: zone, weekday: "short", day: "numeric", hour: "numeric", minute: "2-digit",
   });
   const tickDay = new Intl.DateTimeFormat(locale, { timeZone: zone, weekday: "short", day: "numeric" });
+  const tickDate = new Intl.DateTimeFormat(locale, { timeZone: zone, month: "short", day: "numeric" });
   const utcDate = (key) => Date.parse(`${key}T00:00:00Z`) / 1000;
   const dateAt = (second) => date.format(second * 1000);
   const timeAt = (second) => time.format(second * 1000);
@@ -246,14 +253,14 @@ function createClock(zone, locale) {
   }
 
   return {
-    dateAt, timeAt, display, tick, displayDay, tickDay,
+    dateAt, timeAt, display, tick, displayDay, tickDay, tickDate,
     // The whole local day for a YYYY-MM-DD key, as [start, end) seconds.
     day(key) {
       const nextKey = new Date((utcDate(key) + 86400) * 1000).toISOString().slice(0, 10);
       return { start: midnight(key), end: midnight(nextKey) };
     },
-    window({ start, end }, now) {
-      return { start, end, last: Math.max(start, Math.min(end - 1, now)) };
+    window({ start, end }) {
+      return { start, end, last: Math.max(start, end - 1) };
     },
     atTime(key, value, { start, end }, cursor) {
       if (!value) return undefined;
@@ -554,6 +561,27 @@ function movementIntervals(samples, threshold) {
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(value, max));
+}
+
+function compactFollowBounds(points, longitude) {
+  const longitudes = points.map((point) => point[1]).sort((a, b) => a - b);
+  const first = longitudes[0];
+  const last = longitudes.at(-1);
+  if (last - first <= 180) return points;
+
+  // Cut at the largest empty arc so points straddling the date line fit together.
+  let west = first;
+  let east = last;
+  let gap = first + 360 - last;
+  for (let index = 1; index < longitudes.length; index++) {
+    const difference = longitudes[index] - longitudes[index - 1];
+    if (difference <= gap) continue;
+    gap = difference;
+    west = longitudes[index];
+    east = longitudes[index - 1] + 360;
+  }
+  const shift = 360 * Math.round((longitude - (west + east) / 2) / 360);
+  return points.map(([lat, lng]) => [lat, lng + (lng < west ? 360 : 0) + shift]);
 }
 
 async function loadNativeMap() {
@@ -987,12 +1015,14 @@ class LocationHistoryCard extends HTMLElement {
     const request = ++this.#request;
     this.#pause();
     const now = this.#now();
-    const previousEnd = this.#latestPosition ?? this.#window?.last;
+    const followLatest = !this.#range || this.#cursor === clamp(
+      this.#latestPosition ?? this.#window.last, this.#range.start, this.#range.end,
+    );
     this.#nodes.date.max = this.#clock.dateAt(now);
     this.#nodes.date.value = this.#clock.dateAt(this.#period.start);
     this.#syncDateRangePicker();
     this.#nodes.time.invalid = false;
-    this.#window = this.#clock.window(this.#period, now);
+    this.#window = this.#clock.window(this.#period);
     const { start, end, last } = this.#window;
     if (!keepTime || !this.#range) {
       this.#playbackBounds = undefined;
@@ -1041,7 +1071,7 @@ class LocationHistoryCard extends HTMLElement {
         const second = Math.floor(day.at(-1).second);
         this.#latestPosition = Math.max(this.#latestPosition ?? second, second);
       }
-      if (!keepTime || previousEnd === undefined || Math.floor(this.#cursor) === previousEnd) {
+      if (!keepTime || followLatest) {
         this.#cursor = this.#latestPosition ?? last;
       }
       this.#updatePlaybackBounds();
@@ -1307,8 +1337,14 @@ class LocationHistoryCard extends HTMLElement {
     if (!width) return;
     const { start, last } = this.#window;
     const span = last - start;
-    const hours = tickHours.find((step) => width * step * 3600 >= 72 * span);
-    const period = (hours ?? 24) * 3600;
+    const minimumStep = 72 * span / width;
+    const week = 7 * secondsPerDay;
+    const period = tickSteps.find((step) => step >= minimumStep) ?? Math.ceil(minimumStep / week) * week;
+    const { display, tick, tickDay, tickDate } = this.#clock;
+    let format = tick;
+    if (period < 60) format = display;
+    else if (period >= week) format = tickDate;
+    else if (period >= secondsPerDay) format = tickDay;
     const ticks = [];
     for (let second = start; second <= last; second += period) {
       const tick = document.createElement("div");
@@ -1316,7 +1352,7 @@ class LocationHistoryCard extends HTMLElement {
       tick.style.left = `${this.#percent(second)}%`;
       if (second === start || width * (last - second) >= 36 * span) {
         const label = document.createElement("span");
-        label.textContent = (period >= 86400 ? this.#clock.tickDay : this.#clock.tick).format(second * 1000);
+        label.textContent = format.format(second * 1000);
         tick.append(label);
       }
       ticks.push(tick);
@@ -1328,15 +1364,15 @@ class LocationHistoryCard extends HTMLElement {
     const gap = this.#range.start === this.#range.end ? 0 : 1;
     if (kind === "start") return [this.#window.start, this.#range.end - gap];
     if (kind === "end") return [this.#range.start + gap, this.#window.last];
-    return [this.#window.start, this.#window.last];
+    return [this.#range.start, this.#range.end];
   }
 
   #setTimelineValue(kind, second) {
-    const value = clamp(second, ...this.#limits(kind));
     if (kind === "cursor") {
-      this.#seek(value);
+      this.#seek(second);
       return;
     }
+    const value = clamp(second, ...this.#limits(kind));
     if (this.#range[kind] === value) return;
     this.#range[kind] = value;
     this.#pause();
@@ -1396,16 +1432,15 @@ class LocationHistoryCard extends HTMLElement {
 
   #seek(second) {
     this.#pause();
-    this.#cursor = clamp(second, this.#window.start, this.#window.last);
+    this.#cursor = second;
     this.#nodes.time.invalid = false;
-    this.#nodes.time.value = this.#clock.timeAt(Math.floor(this.#cursor));
     this.#renderFrame();
+    this.#nodes.time.value = this.#clock.timeAt(Math.floor(this.#cursor));
   }
 
   #start() {
     if (!this.#window || this.#nodes.play.disabled) return;
-    if (this.#cursor < this.#range.start || this.#cursor >= this.#range.end ||
-        Math.floor(this.#cursor) === this.#latestPosition) {
+    if (this.#cursor >= this.#range.end || Math.floor(this.#cursor) === this.#latestPosition) {
       this.#cursor = this.#range.start;
     }
     this.#lastTick = performance.now();
@@ -1417,12 +1452,11 @@ class LocationHistoryCard extends HTMLElement {
   #tick = (time) => {
     const elapsed = Math.min(250, time - this.#lastTick) / 1000;
     this.#lastTick = time;
-    // At 1×, advance one historical minute per real second for each day shown.
-    const days = Math.max(1, Math.round((this.#window.last - this.#window.start) / 86400));
-    this.#cursor = Math.min(this.#range.end, this.#cursor + elapsed * 60 * days * this.#playbackSpeed);
-    if (this.#cursor === this.#range.end) this.#pause();
-    else this.#animation = requestAnimationFrame(this.#tick);
+    // At 1×, advance one historical minute per real second.
+    this.#cursor = Math.min(this.#range.end, this.#cursor + elapsed * 60 * this.#playbackSpeed);
     this.#renderFrame();
+    if (this.#cursor === this.#range.end) this.#pause();
+    else if (this.#animation !== undefined) this.#animation = requestAnimationFrame(this.#tick);
   };
 
   #pause() {
@@ -1480,6 +1514,7 @@ class LocationHistoryCard extends HTMLElement {
   #renderFrame() {
     if (!this.#window) return;
     const { start, last } = this.#window;
+    this.#cursor = clamp(this.#cursor, this.#range.start, this.#range.end);
     const now = Math.floor(this.#cursor);
     const nodes = this.#nodes;
     if (nodes.time !== this.shadowRoot.activeElement) nodes.time.value = this.#clock.timeAt(now);
@@ -1577,6 +1612,7 @@ class LocationHistoryCard extends HTMLElement {
     }
     nodes.fit.disabled = !entries.some(({ fitStart, fitEnd }) => fitEnd > fitStart);
     this.#frame = entries;
+    if (this.#animation !== undefined) this.#followPlayback(entries);
   }
 
   #color(id) { return sampleColors[this.#entities.indexOf(id) % sampleColors.length]; }
@@ -1608,6 +1644,30 @@ class LocationHistoryCard extends HTMLElement {
       if (!layer.getLatLngs || layer.getRadius || !layer.setStyle) return;
       if (!this.#lineOpacity.has(layer)) this.#lineOpacity.set(layer, layer.options.opacity ?? 1);
       layer.setStyle({ opacity: show ? this.#lineOpacity.get(layer) : 0 });
+    });
+  }
+
+  #followPlayback(entries) {
+    const engine = this.#map._engine;
+    const view = engine?.getView?.();
+    const area = this.#nodes["map-area"];
+    if (!view || !engine.containsLocation || !engine.fitBounds || !area.clientWidth || !area.clientHeight) return;
+
+    const points = entries.flatMap(({ marker }) => marker ? [marker.point] : []);
+    if (!points.length) return;
+    // Choose the nearest copy of each point in a wrapped map.
+    const nearView = points.map(([lat, lng]) => [lat, lng + 360 * Math.round((view.center[1] - lng) / 360)]);
+    if (nearView.every((point) => engine.containsLocation(point))) return;
+
+    // Fit the markers at the current zoom whenever they fit together. Only zoom out
+    // when their spread needs more room. Apply the camera change in the same frame.
+    const horizontal = Math.min(24, Math.floor(area.clientWidth / 10));
+    const vertical = Math.min(44, Math.floor(area.clientHeight / 10));
+    engine.fitBounds(compactFollowBounds(nearView, view.center[1]), {
+      maxZoom: view.zoom,
+      pad: 0,
+      animate: false,
+      padding: { top: vertical, right: horizontal, bottom: vertical, left: horizontal },
     });
   }
 
