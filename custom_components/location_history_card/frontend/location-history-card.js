@@ -1434,7 +1434,7 @@ class LocationHistoryCard extends HTMLElement {
     this.#pause();
     this.#cursor = second;
     this.#nodes.time.invalid = false;
-    this.#renderFrame();
+    this.#renderFrame({ followPositions: true });
     this.#nodes.time.value = this.#clock.timeAt(Math.floor(this.#cursor));
   }
 
@@ -1511,10 +1511,11 @@ class LocationHistoryCard extends HTMLElement {
     nodes["reset-range"].disabled = disabled || (start === defaults.start && end === defaults.end);
   }
 
-  #renderFrame() {
+  #renderFrame({ followPositions = false } = {}) {
     if (!this.#window) return;
     const { start, last } = this.#window;
-    this.#cursor = clamp(this.#cursor, this.#range.start, this.#range.end);
+    const cursor = this.#cursor;
+    this.#cursor = clamp(cursor, this.#range.start, this.#range.end);
     const now = Math.floor(this.#cursor);
     const nodes = this.#nodes;
     if (nodes.time !== this.shadowRoot.activeElement) nodes.time.value = this.#clock.timeAt(now);
@@ -1612,7 +1613,9 @@ class LocationHistoryCard extends HTMLElement {
     }
     nodes.fit.disabled = !entries.some(({ fitStart, fitEnd }) => fitEnd > fitStart);
     this.#frame = entries;
-    if (this.#animation !== undefined) this.#followPlayback(entries);
+    if (followPositions || this.#animation !== undefined || cursor !== this.#cursor) {
+      this.#keepMarkersInView(entries);
+    }
   }
 
   #color(id) { return sampleColors[this.#entities.indexOf(id) % sampleColors.length]; }
@@ -1647,27 +1650,38 @@ class LocationHistoryCard extends HTMLElement {
     });
   }
 
-  #followPlayback(entries) {
+  #keepMarkersInView(entries) {
     const engine = this.#map._engine;
     const view = engine?.getView?.();
-    const area = this.#nodes["map-area"];
-    if (!view || !engine.containsLocation || !engine.fitBounds || !area.clientWidth || !area.clientHeight) return;
+    const { clientWidth: width, clientHeight: height } = this.#nodes["map-area"];
+    if (!view || !engine.fitBounds || !width || !height) return;
 
     const points = entries.flatMap(({ marker }) => marker ? [marker.point] : []);
     if (!points.length) return;
     // Choose the nearest copy of each point in a wrapped map.
     const nearView = points.map(([lat, lng]) => [lat, lng + 360 * Math.round((view.center[1] - lng) / 360)]);
-    if (nearView.every((point) => engine.containsLocation(point))) return;
 
-    // Fit the markers at the current zoom whenever they fit together. Only zoom out
-    // when their spread needs more room. Apply the camera change in the same frame.
-    const horizontal = Math.min(24, Math.floor(area.clientWidth / 10));
-    const vertical = Math.min(44, Math.floor(area.clientHeight / 10));
+    const markerSize = parseFloat(getComputedStyle(this.#map).getPropertyValue("--ha-marker-size")) || 48;
+    // A floating marker extends above its geographic anchor, and a cluster is wider.
+    const halfWidth = Math.max(markerSize / 2 + 4, Math.min(points.length, 4) * 18 + 6);
+    const side = Math.min(halfWidth, width / 2 - 1);
+    const top = Math.min(markerSize + 22, height * 0.75);
+    const bottom = Math.min(12, height * 0.1);
+    const map = engine._map;
+    const leaflet = engine.leafletMap;
+    const fits = ([lat, lng]) => {
+      const pixel = map?.project?.([lng, lat]) ?? leaflet?.latLngToContainerPoint?.([lat, lng]);
+      if (!pixel) return engine.containsLocation?.([lat, lng]) ?? true;
+      return pixel.x >= side && pixel.x <= width - side && pixel.y >= top && pixel.y <= height - bottom;
+    };
+    if (nearView.every(fits)) return;
+
+    // Keep the zoom when the markers fit together, and zoom out only as needed.
     engine.fitBounds(compactFollowBounds(nearView, view.center[1]), {
       maxZoom: view.zoom,
       pad: 0,
       animate: false,
-      padding: { top: vertical, right: horizontal, bottom: vertical, left: horizontal },
+      padding: { top, right: side, bottom, left: side },
     });
   }
 
