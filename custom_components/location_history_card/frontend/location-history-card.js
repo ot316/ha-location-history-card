@@ -10,6 +10,7 @@ const markerLabelAttribute = "location_history_marker_label";
 const nameSegmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : undefined;
 const unspacedNameCharacter = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]/u;
 const panelSizing = new WeakMap();
+let warnedAboutDateRangePicker = false;
 const copy = {
   en: {
     title: "Location history", date: "Date", time: "Time", play: "Play", pause: "Pause",
@@ -559,20 +560,31 @@ async function loadNativeMap() {
 }
 
 async function loadDateRangePicker() {
-  if (customElements.get("ha-date-range-picker")) return;
-  await customElements.whenDefined("hui-card");
-  // The energy date selection card bundles Home Assistant's date range picker.
-  const loader = document.createElement("hui-card");
-  loader.config = { type: "energy-date-selection" };
-  loader.load();
+  const picker = "ha-date-range-picker";
+  if (customElements.get(picker)) return;
+
+  const defined = customElements.whenDefined(picker);
   let timeout;
   try {
     await Promise.race([
-      customElements.whenDefined("ha-date-range-picker"),
-      new Promise((_, reject) => { timeout = setTimeout(reject, 12000); }),
+      defined,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(`${picker} was not registered`)), 12000);
+      }),
+      (async () => {
+        await Promise.race([customElements.whenDefined("hui-card"), defined]);
+        if (!timeout || customElements.get(picker)) return;
+        // The energy date selection card imports Home Assistant's date range picker.
+        const loader = document.createElement("hui-card");
+        if (typeof loader.load !== "function") throw new Error("hui-card.load() is unavailable");
+        loader.config = { type: "energy-date-selection" };
+        await loader.load();
+        await defined;
+      })(),
     ]);
   } finally {
     clearTimeout(timeout);
+    timeout = undefined;
   }
 }
 
@@ -709,13 +721,29 @@ class LocationHistoryCard extends HTMLElement {
     // Home Assistant's date range picker (presets, previous / next): any span of whole days.
     dates.extendedPresets = true;
     dates.timePicker = false;
+    // Keep the picker calendar, labels and presets in the same zone as the timeline.
+    root.addEventListener("context-request", (event) => {
+      if (event.context !== "hassInternationalization" || !event.composedPath().includes(dates)) return;
+      event.stopPropagation();
+      this.dispatchEvent(new event.constructor(
+        event.context, event.contextTarget,
+        (i18n, unsubscribe) => event.callback(
+          { ...i18n, locale: { ...i18n.locale, time_zone: "server" } }, unsubscribe,
+        ),
+        event.subscribe,
+      ));
+    });
     dates.addEventListener("value-changed", (event) => {
       const { startDate, endDate } = event.detail?.value ?? {};
-      if (!(startDate instanceof Date) || !(endDate instanceof Date)) return;
-      const start = Math.floor(startDate.getTime() / 1000);
-      const end = Math.ceil(endDate.getTime() / 1000);
-      if (!(end > start) || start > this.#now()) return;
-      this.#period = { start, end };
+      if (!this.#clock || !(startDate instanceof Date) || !(endDate instanceof Date) ||
+        !Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime())) return;
+      const startKey = this.#clock.dateAt(startDate.getTime() / 1000);
+      const endKey = this.#clock.dateAt(endDate.getTime() / 1000);
+      if (endKey < startKey || startKey > this.#clock.dateAt(this.#now())) {
+        this.#syncDateRangePicker();
+        return;
+      }
+      this.#period = { start: this.#clock.day(startKey).start, end: this.#clock.day(endKey).end };
       this.#loadHistory();
     });
     speed.addEventListener("wa-select", (event) => {
@@ -889,9 +917,17 @@ class LocationHistoryCard extends HTMLElement {
       await loadDateRangePicker();
       this.#nodes.dates.hidden = false;
       this.#nodes["date-field"].hidden = true;
-    } catch {
-      // Keep the plain single-day date field.
+    } catch (error) {
+      if (!warnedAboutDateRangePicker) {
+        warnedAboutDateRangePicker = true;
+        console.warn(`[${tag}] Home Assistant's date range picker could not load. Using the single-day date field.`, error);
+      }
     }
+  }
+
+  #syncDateRangePicker() {
+    this.#nodes.dates.startDate = new Date(this.#period.start * 1000);
+    this.#nodes.dates.endDate = new Date(this.#period.end * 1000 - 1);
   }
 
   async #attachMap() {
@@ -931,8 +967,7 @@ class LocationHistoryCard extends HTMLElement {
     const now = this.#now();
     this.#nodes.date.max = this.#clock.dateAt(now);
     this.#nodes.date.value = this.#clock.dateAt(this.#period.start);
-    this.#nodes.dates.startDate = new Date(this.#period.start * 1000);
-    this.#nodes.dates.endDate = new Date(this.#period.end * 1000 - 1);
+    this.#syncDateRangePicker();
     this.#window = this.#clock.window(this.#period, now);
     const { start, end, last } = this.#window;
     const rangeEnd = keepTime && oldRange && oldRange.end !== oldLast ? clamp(oldRange.end, start, last) : last;

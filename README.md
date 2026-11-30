@@ -77,6 +77,8 @@ show_trails: true
 
 Use the date range picker above the timeline to choose one day or many (Today, Yesterday, This week and the other presets, or any dates on the calendar). All trails in the range are drawn at once; press **Play** to replay them from the start of the range.
 
+The date range picker and timeline use the time zone configured in Home Assistant. The card loads the internal `ha-date-range-picker` component through Home Assistant’s Energy date selection card. If the component cannot load, the card uses a single-day date field and logs a warning in the browser console.
+
 `movement_threshold` is the minimum displacement in metres used to identify movement periods on the timeline. The map draws consecutive distinct Recorder positions with straight lines. The available dates and coordinates depend on your Recorder retention and what your trackers report.
 
 Licensed under the [MIT License](LICENSE).
