@@ -1055,6 +1055,7 @@ function paintMapViewport(container, notice, legend, { hideNames, hideAvatars })
   };
 
   const visit = (element, inheritedOpacity = 1, inheritedRadius = 0) => {
+    if (element.matches(".leaflet-control-zoom,.maplibregl-ctrl-group:has(> .maplibregl-ctrl-zoom-in)")) return;
     if (hideNames && element.matches(".maplibregl-popup,.leaflet-tooltip,.leaflet-popup,ha-tooltip")) return;
     const style = getComputedStyle(element);
     const opacity = inheritedOpacity * Number(style.opacity);
