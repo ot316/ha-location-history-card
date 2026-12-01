@@ -1,5 +1,16 @@
 # ha-location-history-card
 
+## 1.4.0
+
+### Minor Changes
+
+- 28216b5: Refresh location history automatically when the selected dates include today. Advance the playhead and right range handle together from the previous end of detected movement when a newer movement is detected. Keep visible trails in view during live updates, pause automatic fitting after a manual map adjustment, and resume it when a timeline adjustment repositions the map.
+- 779391b: Fill older sections of location playback from an optional Apple Find archive when a compatible Apple Find integration is already loaded. The card works with Home Assistant Recorder on its own.
+
+  Fall back to Recorder and log a browser warning when Apple Find's archive database fails.
+
+- 6e62a4e: Save the current map viewport as a PNG with an entity legend and optional name and avatar hiding. Export the selected time range for visible entities as individual CSV or Google Earth KML tracks containing only timestamps and coordinates, with optional anonymous filenames.
+
 ## 1.3.1
 
 ### Patch Changes
