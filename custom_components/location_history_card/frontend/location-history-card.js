@@ -5,6 +5,7 @@ const defaultMovementThreshold = 50;
 const maxMovementGap = 600;
 const historyRefreshInterval = 30_000;
 const secondsPerDay = 86400;
+const historyBatchSpan = 7 * secondsPerDay;
 const tickSteps = [
   1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800,
   ...[1, 2, 3, 4, 6, 8, 12].map((hours) => hours * 3600),
@@ -21,7 +22,8 @@ const copy = {
   en: {
     title: "Location history", date: "Date", time: "Time", play: "Play", pause: "Pause",
     timeline: "Timeline", speed: "Playback speed", trails: "Show paths", fit: "Fit selected time range",
-    refresh: "Reload history", loading: "Loading location history…", mapError: "The Home Assistant map could not load.",
+    refresh: "Reload history", loading: (percent) => `Loading location history… ${percent}`,
+    mapError: "The Home Assistant map could not load.",
     error: "Could not load location history.", noHistory: "No GPS history for the selected dates.",
     noPosition: "No recorded location at this time.", hidden: "Use an eye button to show a location.",
     config: "When provided, entities must be a list of person or device_tracker entities.",
@@ -46,7 +48,8 @@ const copy = {
   zh: {
     title: "位置历史", date: "日期", time: "时间", play: "播放", pause: "暂停",
     timeline: "时间轴", speed: "播放速度", trails: "显示路径", fit: "聚焦选中时段",
-    refresh: "重新读取历史", loading: "正在读取位置历史…", mapError: "无法加载 Home Assistant 地图。",
+    refresh: "重新读取历史", loading: (percent) => `正在读取位置历史… ${percent}`,
+    mapError: "无法加载 Home Assistant 地图。",
     error: "无法读取位置历史。", noHistory: "所选日期没有可用的 GPS 记录。",
     noPosition: "这个时间点还没有位置记录。", hidden: "点击眼睛按钮显示实体位置。",
     config: "entities 如有填写，必须是 person 或 device_tracker 实体列表。",
@@ -643,53 +646,87 @@ function fitPanelToViewport(card) {
 
 const unavailableAppleFindArchives = new WeakSet();
 
-async function loadLocationRows(hass, entityIds, start, end) {
+async function loadHistoryBatches(start, end, span, fetchRows, onProgress, isCurrent) {
+  const result = Object.create(null);
+  for (let from = start; from < end;) {
+    if (!isCurrent()) throw new DOMException("History request was superseded", "AbortError");
+    const to = Math.min(from + span, end);
+    const batch = await fetchRows(from, to);
+    if (!isCurrent()) throw new DOMException("History request was superseded", "AbortError");
+    for (const [id, rows] of Object.entries(batch)) {
+      const combined = result[id] ??= [];
+      for (const row of rows) combined.push(row);
+    }
+    onProgress?.((to - start) / (end - start));
+    from = to;
+  }
+  return result;
+}
+
+async function loadLocationRows(hass, entityIds, start, end, {
+  calendar = false, onProgress, isCurrent,
+}) {
   const iso = (second) => new Date(second * 1000).toISOString();
+  const connection = hass.connection ?? hass;
+  const archiveTrackers = new Map();
+  if (hass.config?.components?.includes("apple_find") && !unavailableAppleFindArchives.has(connection)) {
+    for (const id of entityIds) {
+      const links = hass.states[id]?.attributes.device_trackers;
+      const tracker = isTracker(id) ? id : Array.isArray(links) && links.length === 1 ? links[0] : undefined;
+      if (isTracker(tracker)) archiveTrackers.set(id, tracker);
+    }
+  }
+  // Foreground loads target four batches, with at least twelve hours per request.
+  const span = onProgress
+    ? Math.min(historyBatchSpan, Math.max(secondsPerDay / 2, Math.ceil((end - start) / 4)))
+    : calendar ? historyBatchSpan : Infinity;
+  const recorderProgress = archiveTrackers.size ? 0.7 : 0.99;
   let recorded = {};
   let recorderError;
   try {
-    recorded = await hass.callWS({
-      type: "history/history_during_period",
-      // Keep Recorder's synthetic start state just before the visible period.
-      start_time: new Date(start * 1000 - 1).toISOString(),
-      end_time: iso(end),
-      entity_ids: entityIds,
-      include_start_time_state: true,
-      significant_changes_only: false,
-      minimal_response: false,
-      no_attributes: false,
-    });
+    recorded = await loadHistoryBatches(start, end, span, async (from, to) => {
+      const includeBaseline = !calendar && from === start;
+      const batch = await hass.callWS({
+        type: "history/history_during_period",
+        // Recorder excludes both endpoints. Move the start back to include exact boundary
+        // points and put the optional synthetic start state before the visible period.
+        start_time: new Date(from * 1000 - 1).toISOString(),
+        end_time: iso(to),
+        entity_ids: entityIds,
+        include_start_time_state: includeBaseline,
+        significant_changes_only: false,
+        minimal_response: false,
+        no_attributes: false,
+      });
+      if (!includeBaseline) {
+        for (const id of Object.keys(batch)) batch[id] = batch[id].filter((row) => (row.lu ?? row.lc) >= from);
+      }
+      return batch;
+    }, onProgress && ((fraction) => onProgress(fraction * recorderProgress)), isCurrent);
   } catch (error) {
+    if (!isCurrent()) throw error;
     recorderError = error;
   }
 
-  const connection = hass.connection ?? hass;
-  if (!hass.config?.components?.includes("apple_find") || unavailableAppleFindArchives.has(connection)) {
-    if (recorderError) throw recorderError;
-    return recorded;
-  }
-
   const gaps = new Map();
-  for (const id of entityIds) {
-    const links = hass.states[id]?.attributes.device_trackers;
-    const tracker = isTracker(id) ? id : Array.isArray(links) && links.length === 1 ? links[0] : undefined;
-    if (!isTracker(tracker)) continue;
-    const rows = recorded[id] ?? [];
-    const first = rows.find((row) => Number.isFinite(row.lu ?? row.lc) && hasCoordinates(row.a));
+  for (const [id, tracker] of archiveTrackers) {
+    const first = !calendar && recorded[id]?.find((row) =>
+      Number.isFinite(row.lu ?? row.lc) && hasCoordinates(row.a));
     const cutoff = first ? first.lu ?? first.lc : end;
     if (cutoff > start) gaps.set(id, { tracker, cutoff });
   }
   let restored = false;
+  let archiveFailed = false;
   if (gaps.size) {
     const trackers = [...new Set([...gaps.values()].map(({ tracker }) => tracker))];
     const cutoff = Math.max(...[...gaps.values()].map((gap) => gap.cutoff));
     try {
-      const archive = await hass.callWS({
+      const archive = await loadHistoryBatches(start, cutoff, span, (from, to) => hass.callWS({
         type: "apple_find/location_history",
-        start_time: iso(start),
-        end_time: iso(cutoff),
+        start_time: iso(from),
+        end_time: iso(to),
         entity_ids: trackers,
-      });
+      }), onProgress && ((fraction) => onProgress(recorderProgress + fraction * (0.99 - recorderProgress))), isCurrent);
       for (const [id, gap] of gaps) {
         const older = (archive[gap.tracker] ?? []).filter((row) => row.lu < gap.cutoff);
         if (!older.length) continue;
@@ -697,6 +734,9 @@ async function loadLocationRows(hass, entityIds, start, end) {
         restored = true;
       }
     } catch (error) {
+      if (!isCurrent()) throw error;
+      archiveFailed = !unavailableAppleFindArchives.has(connection) &&
+        !["apple_find_archive_unavailable", "unknown_command"].includes(error?.code);
       if (error?.code === "apple_find_archive_unavailable" && !unavailableAppleFindArchives.has(connection)) {
         unavailableAppleFindArchives.add(connection);
         console.warn("[location-history-card] Apple Find SQLite archive unavailable. Using Home Assistant Recorder.");
@@ -704,7 +744,8 @@ async function loadLocationRows(hass, entityIds, start, end) {
     }
   }
   if (recorderError && !restored) throw recorderError;
-  return recorded;
+  onProgress?.(0.99);
+  return { rows: recorded, complete: !recorderError && !archiveFailed };
 }
 
 function toSamples(rows, start) {
@@ -840,6 +881,60 @@ async function loadDateRangePicker() {
     clearTimeout(timeout);
     timeout = undefined;
   }
+}
+
+function watchDateRangeCalendar(picker, onMonth) {
+  const outer = picker.shadowRoot;
+  if (!outer) return undefined;
+  let inner;
+  let calendar;
+  let detachCalendar;
+  const observer = new MutationObserver(connectCalendar);
+  function connectCalendar() {
+    const root = outer.querySelector("date-range-picker")?.shadowRoot;
+    if (root !== inner) {
+      inner = root;
+      observer.disconnect();
+      observer.observe(outer, { childList: true, subtree: true });
+      if (inner) observer.observe(inner, { childList: true, subtree: true });
+    }
+    const next = inner?.querySelector("calendar-range");
+    if (next === calendar) return;
+    detachCalendar?.();
+    detachCalendar = undefined;
+    calendar = next;
+    if (!calendar || !("getDayParts" in calendar)) {
+      onMonth();
+      return;
+    }
+
+    const style = document.createElement("style");
+    style.textContent = `
+      calendar-range > calendar-month[dir]::part(no-location-history) { color: var(--disabled-text-color, GrayText); }
+      calendar-range > calendar-month[dir]::part(no-location-history selected),
+      calendar-range > calendar-month[dir]::part(no-location-history range-start),
+      calendar-range > calendar-month[dir]::part(no-location-history range-end),
+      calendar-range > calendar-month[dir]::part(no-location-history range-inner) {
+        color: color-mix(in srgb, var(--text-primary-color) 75%, var(--secondary-text-color));
+      }
+    `;
+    inner.append(style);
+    const current = calendar;
+    // Cally uses UTC calendar dates, independent of the browser or server zone.
+    const onFocus = ({ detail }) => onMonth(current, detail.toISOString().slice(0, 7));
+    current.addEventListener("focusday", onFocus);
+    detachCalendar = () => {
+      current.removeEventListener("focusday", onFocus);
+      style.remove();
+    };
+    onMonth(current, (current.focusedDate || current.value || "").slice(0, 7));
+  }
+  observer.observe(outer, { childList: true, subtree: true });
+  connectCalendar();
+  return () => {
+    observer.disconnect();
+    detachCalendar?.();
+  };
 }
 
 function styleTrailPoints(engine) {
@@ -1348,6 +1443,11 @@ class LocationHistoryCard extends HTMLElement {
   #frame;
   #request = 0;
   #historyRefresh;
+  #loadingProgress = 0;
+  #stopWatchingCalendar;
+  #calendarPage;
+  #calendarRequest = 0;
+  #calendarTimer;
   #liveEnd;
   #status = "";
   #mapError = false;
@@ -1523,7 +1623,8 @@ class LocationHistoryCard extends HTMLElement {
     this.#config = { ...config, entities: [...new Set(entities.map(entityId))], movementThreshold };
     this.#nodes.trails.checked = config.show_trails !== false;
     this.#updateLabels();
-    this.#syncEntities();
+    const { entitiesChanged } = this.#syncEntities();
+    if (entitiesChanged) this.#refreshCalendar();
     this.#renderMovement();
     if (this.isConnected && this.#clock) this.#loadHistory({ keepTime: true });
   }
@@ -1561,6 +1662,9 @@ class LocationHistoryCard extends HTMLElement {
       this.#loadHistory({ keepTime: true });
     } else if ((defaultsChanged || preferencesChanged) && this.#window && !this.#status && this.#history.size) {
       this.#updatePlaybackBounds();
+    }
+    if (zoneChanged || entitiesChanged || preferencesChanged || (wasConnected === false && hass.connected)) {
+      this.#refreshCalendar();
     }
     if (languageChanged) {
       this.#renderMovement();
@@ -1617,6 +1721,10 @@ class LocationHistoryCard extends HTMLElement {
     window.removeEventListener("storage", this.#onVisibilityStorage);
     window.removeEventListener(visibilityEvent, this.#onVisibilityEvent);
     this.#tickResize.disconnect();
+    this.#stopWatchingCalendar?.();
+    this.#stopWatchingCalendar = undefined;
+    this.#calendarPage = undefined;
+    this.#refreshCalendar();
     this.#stopTrailStyling?.();
     this.#stopTrailStyling = undefined;
     this.#stopWatchingMap?.();
@@ -1631,10 +1739,24 @@ class LocationHistoryCard extends HTMLElement {
 
   #now() { return Math.floor(Date.now() / 1000); }
 
+  #loadingMessage() {
+    const percent = new Intl.NumberFormat(this.#language, { style: "percent" }).format(this.#loadingProgress / 100);
+    return this.#text.loading(percent);
+  }
+
   async #attachPicker() {
     try {
       await loadDateRangePicker();
-      this.#nodes.dates.hidden = false;
+      const picker = this.#nodes.dates;
+      await picker.updateComplete;
+      if (!this.isConnected) return;
+      this.#stopWatchingCalendar ??= watchDateRangeCalendar(picker, (element, month) => {
+        month ||= this.#clock?.dateAt(this.#now()).slice(0, 7);
+        if (element === this.#calendarPage?.element && month === this.#calendarPage?.month) return;
+        this.#calendarPage = element && { element, month };
+        this.#refreshCalendar();
+      });
+      picker.hidden = false;
       this.#nodes["date-field"].hidden = true;
     } catch (error) {
       if (!warnedAboutDateRangePicker) {
@@ -1647,6 +1769,56 @@ class LocationHistoryCard extends HTMLElement {
   #syncDateRangePicker() {
     this.#nodes.dates.startDate = new Date(this.#period.start * 1000);
     this.#nodes.dates.endDate = new Date(this.#period.end * 1000 - 1);
+  }
+
+  #refreshCalendar() {
+    clearTimeout(this.#calendarTimer);
+    const request = ++this.#calendarRequest;
+    const page = this.#calendarPage;
+    const clock = this.#clock;
+    if (!page || !clock) return;
+    const { element, month } = page;
+    const first = new Date(`${month}-01T00:00:00Z`);
+    if (!Number.isFinite(first.getTime())) return;
+    const last = new Date(first);
+    first.setUTCDate(1 - 6);
+    last.setUTCMonth(last.getUTCMonth() + 1, 7);
+    const from = first.toISOString().slice(0, 10);
+    const until = last.toISOString().slice(0, 10);
+    const now = this.#now();
+    const today = clock.dateAt(now);
+    const setDayParts = (days) => {
+      element.getDayParts = (date) => {
+        const key = date.toISOString().slice(0, 10);
+        const empty = key > today || (days && key >= from && key < until && !days.has(key));
+        return empty ? "no-location-history" : "";
+      };
+    };
+    setDayParts();
+    if (from > today || !this.#entities.length || this.#hass.connected === false) return;
+
+    const start = clock.day(from).start;
+    const end = Math.min(clock.day(until).start, now + 1);
+    const entityIds = this.#entities;
+    const hass = this.#hass;
+    const isCurrent = () => request === this.#calendarRequest && element.isConnected;
+    // Wait briefly for navigation to settle before querying a new month.
+    this.#calendarTimer = setTimeout(async () => {
+      try {
+        const { rows, complete } = await loadLocationRows(hass, entityIds, start, end, { calendar: true, isCurrent });
+        if (!isCurrent() || !complete) return;
+        const days = new Set();
+        for (const entityRows of Object.values(rows)) {
+          for (const row of entityRows) {
+            const second = row.lu ?? row.lc;
+            if (Number.isFinite(second) && hasCoordinates(row.a)) days.add(clock.dateAt(second));
+          }
+        }
+        setDayParts(days);
+      } catch {
+        // Leave the dates unmarked if history could not be checked.
+      }
+    }, 120);
   }
 
   async #attachMap() {
@@ -1718,6 +1890,7 @@ class LocationHistoryCard extends HTMLElement {
         this.#cursor = clamp(this.#cursor, start, last);
       }
       this.#status = entityIds.length ? "loading" : "";
+      this.#loadingProgress = 0;
       this.#history.clear();
       if (!entityIds.length) {
         this.#latestPosition = undefined;
@@ -1733,7 +1906,15 @@ class LocationHistoryCard extends HTMLElement {
     if (!entityIds.length) return;
 
     try {
-      const result = await loadLocationRows(this.#hass, entityIds, start, Math.min(end, now + 1));
+      const { rows: result } = await loadLocationRows(this.#hass, entityIds, start, Math.min(end, now + 1), {
+        isCurrent: () => request === this.#request,
+        onProgress: background ? undefined : (fraction) => {
+          const percent = Math.round(fraction * 100);
+          if (this.#loadingProgress === percent) return;
+          this.#loadingProgress = percent;
+          if (!this.#mapError) this.#nodes.message.textContent = this.#loadingMessage();
+        },
+      });
       if (request !== this.#request) return;
       const following = background && this.#atLiveEnd();
       const { last } = this.#window;
@@ -2327,7 +2508,7 @@ class LocationHistoryCard extends HTMLElement {
     const status = this.#mapError ? "mapError" : this.#status ||
       (!this.#entities.length ? "noEntities" :
         !shown.length ? "hidden" : !hasHistory ? "noHistory" : !hasPosition ? "noPosition" : "");
-    nodes.message.textContent = this.#text[status] ?? "";
+    nodes.message.textContent = status === "loading" ? this.#loadingMessage() : this.#text[status] ?? "";
     nodes.message.hidden = !status;
     nodes.play.disabled = !hasDaySamples || this.#range.end <= this.#range.start || Boolean(this.#status);
     nodes.refresh.disabled = this.#status === "loading";
