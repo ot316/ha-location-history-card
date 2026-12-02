@@ -39,6 +39,7 @@ const copy = {
     manage: "Manage entities", people: "Observed people",
     saveMap: "Save map as PNG", exportTracks: "Export selected tracks",
     hideNames: "Hide names", hideAvatars: "Hide avatars", anonymousFiles: "Hide entity IDs in filenames",
+    hideDistance: "Hide trip distance",
     trackNumber: (number) => `Track ${number}`,
     format: "Format", cancel: "Cancel", save: "Save PNG", download: "Download",
     screenshotError: "Could not save the map image. Wait for the map to load and try again.",
@@ -65,6 +66,7 @@ const copy = {
     manage: "管理实体", people: "观测人员",
     saveMap: "保存地图为 PNG", exportTracks: "导出选中时段的轨迹",
     hideNames: "隐藏姓名", hideAvatars: "隐藏头像", anonymousFiles: "隐藏文件名中的实体 ID",
+    hideDistance: "隐藏行程距离",
     trackNumber: (number) => `轨迹 ${number}`,
     format: "格式", cancel: "取消", save: "保存 PNG", download: "下载",
     screenshotError: "无法保存地图图片。请等待地图加载后重试。",
@@ -262,6 +264,7 @@ template.innerHTML = `
     <form method="dialog" id="save-map-form">
       <label><input id="map-hide-names" type="checkbox"><span id="map-names-label"></span></label>
       <label><input id="map-hide-avatars" type="checkbox"><span id="map-avatars-label"></span></label>
+      <label><input id="map-hide-distance" type="checkbox"><span id="map-distance-label"></span></label>
       <div class="dialog-actions">
         <button id="save-map-cancel" type="button"></button>
         <button id="save-map-confirm" type="submit"></button>
@@ -782,6 +785,14 @@ function distanceMeters(a, b) {
   return 2 * 6371008.8 * Math.asin(Math.sqrt(Math.min(1, arc)));
 }
 
+function tripDistance(day, start, end) {
+  let meters = 0;
+  for (let index = start + 1; index < end; index++) {
+    meters += distanceMeters(day[index - 1].point, day[index].point);
+  }
+  return meters;
+}
+
 function movementIntervals(samples, threshold) {
   const intervals = [];
   let anchor = samples[0];
@@ -1069,7 +1080,7 @@ function paintMapLegend(context, width, height, fontFamily, entries) {
   context.textBaseline = "middle";
   for (let start = 0; start < entries.length; start += rows) {
     const items = entries.slice(start, start + rows);
-    const textWidth = Math.max(...items.map(({ name }) => context.measureText(name).width));
+    const textWidth = Math.max(...items.map(({ label }) => context.measureText(label).width));
     columns.push({ items, width: textX + Math.ceil(textWidth) });
   }
   const panelWidth = 2 * padding + columns.reduce((sum, column) => sum + column.width, 0) +
@@ -1086,7 +1097,7 @@ function paintMapLegend(context, width, height, fontFamily, entries) {
 
   let x = padding;
   for (const { items, width: columnWidth } of columns) {
-    items.forEach(({ name, color, avatar }, index) => {
+    items.forEach(({ label, color, avatar }, index) => {
       const center = padding + (index + 0.5) * rowHeight;
       context.fillStyle = color;
       context.beginPath();
@@ -1102,7 +1113,7 @@ function paintMapLegend(context, width, height, fontFamily, entries) {
         context.restore();
       }
       context.fillStyle = "#fff";
-      context.fillText(name, x + textX, center);
+      context.fillText(label, x + textX, center);
     });
     x += columnWidth + gap;
   }
@@ -1354,13 +1365,13 @@ function paintMapViewport(container, notice, legend, { hideNames, hideAvatars })
   }
   if (legend.length) {
     const { fontFamily } = getComputedStyle(container);
-    jobs.push(Promise.all(legend.map(async ({ name, color, picture }) => {
-      // Avatars are optional. A missing or inaccessible image still gets a label.
+    jobs.push(Promise.all(legend.map(async ({ name, distance, color, picture }) => {
+      // A missing or inaccessible avatar still gets a legend entry.
       let avatar;
       if (picture) {
-        try { avatar = await mapImage(picture); } catch { /* Keep the color and name. */ }
+        try { avatar = await mapImage(picture); } catch { /* Keep the legend entry. */ }
       }
-      return { name, color, avatar };
+      return { label: distance ? `${name} · ${distance}` : name, color, avatar };
     })).then((entries) => () => paintMapLegend(context, width, height, fontFamily, entries)));
   }
   // Read layout and copy the WebGL buffer synchronously. Image decoding can
@@ -1577,6 +1588,7 @@ class LocationHistoryCard extends HTMLElement {
       this.#saveMap({
         hideNames: this.#nodes["map-hide-names"].checked,
         hideAvatars: this.#nodes["map-hide-avatars"].checked,
+        hideDistance: this.#nodes["map-hide-distance"].checked,
       });
     });
     this.#nodes["export-form"].addEventListener("submit", (event) => {
@@ -2038,6 +2050,7 @@ class LocationHistoryCard extends HTMLElement {
     this.#nodes["export-title"].textContent = text.exportTracks;
     this.#nodes["map-names-label"].textContent = text.hideNames;
     this.#nodes["map-avatars-label"].textContent = text.hideAvatars;
+    this.#nodes["map-distance-label"].textContent = text.hideDistance;
     this.#nodes["track-names-label"].textContent = text.anonymousFiles;
     this.#nodes["track-format-label"].textContent = text.format;
     this.#nodes["save-map-cancel"].textContent = text.cancel;
@@ -2052,7 +2065,7 @@ class LocationHistoryCard extends HTMLElement {
     this.#nodes["save-map"].disabled = this.#savingMap || !this.#window || !this.#map?._engine;
   }
 
-  async #saveMap({ hideNames, hideAvatars }) {
+  async #saveMap({ hideNames, hideAvatars, hideDistance }) {
     if (this.#savingMap || !this.#window || !this.#map?._engine) return;
     const status = this.#nodes["export-status"];
     status.textContent = "";
@@ -2063,12 +2076,23 @@ class LocationHistoryCard extends HTMLElement {
       const name = `location-history-map_${filenameTime(this.#clock, Math.floor(this.#cursor))}.png`;
       const map = this.#map;
       const blob = await readMapFrame(map, () => {
+        const meters = !hideDistance && new Intl.NumberFormat(this.#language, {
+          style: "unit", unit: "meter", maximumFractionDigits: 0,
+        });
+        const kilometers = !hideDistance && new Intl.NumberFormat(this.#language, {
+          style: "unit", unit: "kilometer", maximumFractionDigits: 2,
+        });
         const legend = (this.#frame ?? []).filter(({ marker, trail }) => marker || trail?.length > 1)
-          .map(({ id }, index) => {
+          .map(({ id, day, fitStart, fitEnd }, index) => {
             const picture = !hideAvatars && this.#markerPicture(id);
+            let distance;
+            if (!hideDistance) {
+              const total = tripDistance(day, fitStart, fitEnd);
+              distance = total < 1000 ? meters.format(total) : kilometers.format(total / 1000);
+            }
             return {
               id, name: hideNames ? this.#text.trackNumber(index + 1) : this.#name(id), color: this.#color(id),
-              picture: picture && (this.#hass.hassUrl?.(picture) ?? picture),
+              picture: picture && (this.#hass.hassUrl?.(picture) ?? picture), distance,
             };
           });
         return paintMapViewport(map.shadowRoot.querySelector("#map"), this.#nodes.message, legend, { hideNames, hideAvatars });

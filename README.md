@@ -71,7 +71,7 @@ When the selected dates include today, the card refreshes Recorder history in th
 
 While following the latest time, the map adjusts to keep all visible entities' trails in view. After you change the map view, live updates keep your chosen view until the map repositions to follow a timeline adjustment.
 
-Open **Save map as PNG** (camera icon) to choose whether to hide names or avatars, then save the current map viewport. The black legend shows each entity's trail color and the details allowed by your choices. The privacy options also apply to map markers. Saving pauses playback. Images from external servers must allow canvas use through CORS.
+Open **Save map as PNG** (camera icon) to save the current map viewport. The legend shows each entity's trail color and trip distance by default. The distance is the sum of the segments between consecutive GPS samples within the selected playback range. Select **Hide trip distance** to omit it. The dialog also lets you hide names or avatars in the legend and on map markers. Saving pauses playback. Images from external servers must allow canvas use through CORS.
 
 Open **Export selected tracks** (download icon), choose **CSV** or **Google Earth (KML)**, and optionally hide entity IDs in filenames. The orange handles set the time range and the eye buttons select the entities. Each visible entity gets its own file, even if it has no GPS samples in the range. Multiple files download together in a ZIP. Filenames show the entity ID or a track number, plus the range endpoints in the Home Assistant time zone with UTC offsets. Both formats export only UTC timestamps, latitude, and longitude. To replay a KML track, open it in Google Earth Pro and use its time slider.
 
