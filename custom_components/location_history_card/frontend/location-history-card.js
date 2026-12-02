@@ -275,7 +275,7 @@ template.innerHTML = `
     <h2 id="export-title"></h2>
     <form method="dialog" id="export-form">
       <label><span id="track-format-label"></span>
-        <select id="track-format"><option value="csv">CSV</option><option value="kml">Google Earth (KML)</option></select>
+        <select id="track-format"><option value="csv">CSV</option><option value="kml">Google Earth (KML)</option><option value="gpx">GPX</option></select>
       </label>
       <label><input id="track-hide-names" type="checkbox"><span id="track-names-label"></span></label>
       <div class="dialog-actions">
@@ -362,10 +362,31 @@ function filenameTime(clock, second) {
   return `${local.replaceAll(":", "-")}${offset < 0 ? "-" : "+"}${hours}${minutes}`;
 }
 
+const TRACK_FILE_TYPES = {
+  csv: "text/csv;charset=utf-8",
+  kml: "application/vnd.google-earth.kml+xml",
+  gpx: "application/gpx+xml",
+};
+
 function trackFile(samples, format) {
   if (format === "csv") {
     const rows = samples.map(({ timestamp, point }) => [timestamp.toISOString(), ...point].join(","));
     return ["timestamp_utc,latitude,longitude", ...rows, ""].join("\r\n");
+  }
+
+  if (format === "gpx") {
+    // GPX coordinates use XML Schema decimals, which disallow exponent notation.
+    const decimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 21 });
+    const points = samples.map(({ timestamp, point: [lat, lon] }) => {
+      // GPX excludes +180. -180 represents the same meridian.
+      return `<trkpt lat="${decimal.format(lat)}" lon="${decimal.format(lon === 180 ? -180 : lon)}"><time>${timestamp.toISOString()}</time></trkpt>`;
+    });
+    const track = points.length ? ["<trk>", "<trkseg>", ...points, "</trkseg>", "</trk>"] : [];
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Location History Card">',
+      ...track, "</gpx>", "",
+    ].join("\n");
   }
 
   const times = samples.map(({ timestamp }) => `<when>${timestamp.toISOString()}</when>`);
@@ -2107,7 +2128,7 @@ class LocationHistoryCard extends HTMLElement {
   }
 
   #exportTracks(format, hideNames) {
-    if (this.#status || !this.#range || (format !== "csv" && format !== "kml")) return;
+    if (this.#status || !this.#range || !Object.hasOwn(TRACK_FILE_TYPES, format)) return;
     const status = this.#nodes["export-status"];
     status.textContent = "";
     const ids = this.#entities.filter((id) => this.#visible(id));
@@ -2124,7 +2145,7 @@ class LocationHistoryCard extends HTMLElement {
       });
       if (files.length === 1) {
         const [{ name, contents }] = files;
-        const type = format === "csv" ? "text/csv;charset=utf-8" : "application/vnd.google-earth.kml+xml";
+        const type = TRACK_FILE_TYPES[format];
         downloadFile(name, new Blob([contents], { type }));
       } else {
         downloadFile(`location-history_${suffix}_${format}.zip`, storedZip(files));
