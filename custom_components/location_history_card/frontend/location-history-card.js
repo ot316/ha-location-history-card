@@ -1791,6 +1791,7 @@ class LocationHistoryCard extends HTMLElement {
       });
       picker.hidden = false;
       this.#nodes["date-field"].hidden = true;
+      this.#oneLineDates();
     } catch (error) {
       if (!warnedAboutDateRangePicker) {
         warnedAboutDateRangePicker = true;
@@ -1802,6 +1803,20 @@ class LocationHistoryCard extends HTMLElement {
   #syncDateRangePicker() {
     this.#nodes.dates.startDate = new Date(this.#period.start * 1000);
     this.#nodes.dates.endDate = new Date(this.#period.end * 1000 - 1);
+    this.#oneLineDates();
+  }
+
+  // On narrow screens Home Assistant's date range picker puts the end date on a second line.
+  // Show both dates on one line; the field still wraps by itself when the line doesn't fit.
+  async #oneLineDates() {
+    const picker = this.#nodes.dates;
+    if (!customElements.get("ha-date-range-picker")) return; // the single-day field is in use
+    await picker.updateComplete;
+    const field = picker.shadowRoot?.querySelector("ha-textarea");
+    if (!field || typeof field.value !== "string") return;
+    await field.updateComplete;
+    const flat = field.value.replace(/\s*\n\s*/g, " ");
+    if (flat !== field.value) field.value = flat;
   }
 
   #refreshCalendar() {
