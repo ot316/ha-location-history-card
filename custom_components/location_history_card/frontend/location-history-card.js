@@ -44,6 +44,8 @@ const copy = {
     kilometers: "Kilometres", miles: "Miles", showDistance: "Show distance travelled",
     distanceUnitError: "distance_unit must be auto, km or mi.",
     distanceTravelled: (distance) => `Distance travelled in the playback range: ${distance}`,
+    showZones: "Show zones",
+    duration: (hours, minutes) => hours ? `${hours} h ${minutes} m` : `${minutes} m`,
     trackNumber: (number) => `Track ${number}`,
     format: "Format", cancel: "Cancel", save: "Save PNG", download: "Download",
     screenshotError: "Could not save the map image. Wait for the map to load and try again.",
@@ -75,6 +77,8 @@ const copy = {
     kilometers: "公里", miles: "英里", showDistance: "显示行驶距离",
     distanceUnitError: "distance_unit 必须为 auto、km 或 mi。",
     distanceTravelled: (distance) => `播放范围内的行驶距离：${distance}`,
+    showZones: "显示区域",
+    duration: (hours, minutes) => hours ? `${hours} 小时 ${minutes} 分钟` : `${minutes} 分钟`,
     trackNumber: (number) => `轨迹 ${number}`,
     format: "格式", cancel: "取消", save: "保存 PNG", download: "下载",
     screenshotError: "无法保存地图图片。请等待地图加载后重试。",
@@ -157,6 +161,20 @@ template.innerHTML = `
     .movement-track[title] { cursor: ew-resize; }
     .movement-segment { position: absolute; top: 0; bottom: 0; min-width: 2px;
       border-radius: inherit; background: var(--entity-color); }
+    /* Zones (show_zones): a taller track, with time spent in each zone as a labelled band in the
+       zone colour of Home Assistant's map; movement stays in the entity's colour on top. */
+    .movement[data-zones] .movement-track { height: 16px; }
+    .zone-stay { position: absolute; top: 0; bottom: 0; min-width: 2px; box-sizing: border-box;
+      display: flex; align-items: center; gap: 2px; padding-inline: 3px; overflow: hidden; border-radius: 4px;
+      container-type: inline-size; color: var(--primary-text-color); font-size: 10px; line-height: 1;
+      background: color-mix(in srgb, var(--accent-color, #ff9800) 24%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-color, #ff9800) 55%, transparent); }
+    .zone-stay.passive { background: color-mix(in srgb, var(--secondary-text-color) 16%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--secondary-text-color) 40%, transparent); }
+    .zone-stay ha-icon { --mdc-icon-size: 11px; flex-shrink: 0; }
+    .zone-stay .zone-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    @container (max-width: 34px) { .zone-stay .zone-name { display: none; } }
+    @container (max-width: 15px) { .zone-stay ha-icon { display: none; } }
     .trim { grid-column: 2; position: relative; height: 36px; margin-top: 3px; touch-action: none; cursor: crosshair;
       --trim-color: var(--warning-color, #f4b942); }
     .trim[aria-disabled="true"] { opacity: 0.5; cursor: default; }
@@ -845,6 +863,57 @@ function distanceFormat(language, unit, digits) {
   return distanceFormats.get(key);
 }
 
+// Home Assistant zones that have a position: [{ id, name, icon, passive, point, radius }].
+function zonesFrom(states) {
+  return Object.values(states ?? {}).filter((state) => state.entity_id.startsWith("zone.") &&
+    hasCoordinates(state.attributes)).map((state) => ({
+    id: state.entity_id,
+    name: friendlyName(state.attributes) ?? state.entity_id.slice(5),
+    icon: state.attributes.icon,
+    passive: Boolean(state.attributes.passive),
+    point: [state.attributes.latitude, state.attributes.longitude],
+    radius: Number(state.attributes.radius) || 0,
+  }));
+}
+
+// The zone a recorded state names: Home Assistant writes "home" for zone.home and a zone's
+// name for the others ("not_home" and anything else is no zone).
+function zoneForState(state, zones) {
+  if (typeof state !== "string" || !state || state === "not_home") return undefined;
+  if (state === "home") return zones.find(({ id }) => id === "zone.home");
+  const name = state.toLowerCase();
+  return zones.find((zone) => zone.name.toLowerCase() === name) ??
+    zones.find((zone) => zone.id === `zone.${name.replace(/[^a-z0-9]+/g, "_")}`);
+}
+
+// Time spent in zones: consecutive samples whose recorded state names the same zone, from the
+// first of them until the state changes (or until `end` for the last one). Uses Home Assistant's
+// own decision at the time, so a zone moved or renamed later doesn't rewrite the past. Two stays
+// in the same zone less than `maxZoneGap` apart (a moment's GPS blip) are one stay.
+const maxZoneGap = 5 * 60;
+function zoneStays(samples, baseline, zones, end) {
+  const stays = [];
+  const sequence = baseline ? [baseline, ...samples] : samples;
+  let open;
+  for (const sample of sequence) {
+    const zone = zoneForState(sample.state, zones);
+    if (open && open.zone !== zone) {
+      open.end = sample.second;
+      if (open.end > open.start) stays.push(open);
+      open = undefined;
+    }
+    if (zone && !open) open = { zone, start: sample.second };
+  }
+  if (open && end > open.start) stays.push({ ...open, end });
+  const merged = [];
+  for (const stay of stays) {
+    const last = merged.at(-1);
+    if (last && last.zone === stay.zone && stay.start - last.end <= maxZoneGap) last.end = stay.end;
+    else merged.push({ ...stay });
+  }
+  return merged;
+}
+
 // Short distances in metres or feet, longer ones in kilometres or miles.
 function formatDistance(meters, unit, language) {
   if (unit === "mi") {
@@ -1516,6 +1585,7 @@ class LocationHistoryCard extends HTMLElement {
   #mapViewAdjusted = false;
   #frame;
   #distances = new Map();
+  #zoneKey;
   #request = 0;
   #historyRefresh;
   #loadingProgress = 0;
@@ -1701,6 +1771,7 @@ class LocationHistoryCard extends HTMLElement {
     this.#config = {
       ...config, entities: [...new Set(entities.map(entityId))], movementThreshold, distanceUnit,
       showDistance: config.show_distance !== false,
+      showZones: config.show_zones !== false,
     };
     this.#distances.clear();
     this.#nodes.trails.checked = config.show_trails !== false;
@@ -1930,6 +2001,7 @@ class LocationHistoryCard extends HTMLElement {
       this.#map.clusterMarkers = true;
       this.#map.scaleRuler = true;
       this.#map.autoFit = false;
+      this.#map.renderPassive = true;
       this.#map.addEventListener("editing-available-changed", () => {
         this.#stopTrailStyling?.();
         this.#stopWatchingMap?.();
@@ -2395,13 +2467,18 @@ class LocationHistoryCard extends HTMLElement {
   #renderMovement() {
     if (!this.#window || !this.#config) return;
     const threshold = `${this.#config.movementThreshold} m`;
+    const zones = this.#config.showZones ? zonesFrom(this.#hass?.states) : [];
+    this.#nodes.movement.toggleAttribute("data-zones", zones.length > 0);
+    const end = Math.min(this.#window.last, this.#now());
     for (const row of this.#nodes.movement.children) {
       const track = row.lastElementChild;
-      const intervals = this.#history.get(row.dataset.entity)?.movement ?? [];
+      const series = this.#history.get(row.dataset.entity);
+      const intervals = series?.movement ?? [];
       const description = intervals.length ? this.#text.movement : this.#text.noMovement;
       track.title = `${this.#text[this.#status] ?? description} · ${threshold}`;
       track.setAttribute("aria-label", track.title);
-      track.replaceChildren(...intervals.map(({ start, end }) => {
+      const stays = zones.length && series ? zoneStays(series.day, series.baseline, zones, end) : [];
+      track.replaceChildren(...stays.map((stay) => this.#zoneStay(stay)), ...intervals.map(({ start, end }) => {
         const segment = document.createElement("span");
         segment.className = "movement-segment";
         const startPercent = this.#percent(Math.floor(start));
@@ -2413,6 +2490,29 @@ class LocationHistoryCard extends HTMLElement {
         return segment;
       }));
     }
+  }
+
+  #zoneStay({ zone, start: stayStart, end: stayEnd }) {
+    const segment = document.createElement("span");
+    segment.className = zone.passive ? "zone-stay passive" : "zone-stay";
+    // Within the dates shown: a stay that began the day before starts at the range's start.
+    const start = Math.max(stayStart, this.#window.start);
+    const end = Math.min(stayEnd, this.#window.last);
+    const from = start;
+    const startPercent = this.#percent(Math.floor(from));
+    segment.style.left = `min(${startPercent}%, calc(100% - 2px))`;
+    segment.style.width = `${this.#percent(Math.floor(end)) - startPercent}%`;
+    const icon = document.createElement("ha-icon");
+    icon.setAttribute("icon", zone.icon || (zone.id === "zone.home" ? "mdi:home" : "mdi:map-marker"));
+    icon.setAttribute("aria-hidden", "true");
+    const name = document.createElement("span");
+    name.className = "zone-name";
+    name.textContent = zone.name;
+    segment.append(icon, name);
+    const minutes = Math.round((end - start) / 60);
+    const duration = this.#text.duration(Math.floor(minutes / 60), minutes % 60);
+    segment.title = `${zone.name} · ${this.#display(start)} – ${this.#display(end)} (${duration})`;
+    return segment;
   }
 
   #percent(second) {
@@ -2660,7 +2760,16 @@ class LocationHistoryCard extends HTMLElement {
     const previous = this.#frame ?? [];
     const visibilityChanged = !this.#frame || previous.length !== entries.length ||
       entries.some(({ id }, index) => previous[index]?.id !== id);
-    const markersChanged = visibilityChanged || entries.some(({ marker, picture }, index) =>
+    // Zones on the map (show_zones), drawn by Home Assistant's map like its Map card does.
+    const zoneStates = this.#config.showZones
+      ? Object.values(this.#hass?.states ?? {}).filter((state) =>
+        state.entity_id.startsWith("zone.") && hasCoordinates(state.attributes))
+      : [];
+    const zoneKey = JSON.stringify(zoneStates.map(({ entity_id: id, attributes: a }) =>
+      [id, a.latitude, a.longitude, a.radius, a.icon, a.passive, a.friendly_name]));
+    const zonesChanged = zoneKey !== this.#zoneKey;
+    this.#zoneKey = zoneKey;
+    const markersChanged = visibilityChanged || zonesChanged || entries.some(({ marker, picture }, index) =>
       marker !== previous[index]?.marker || picture !== previous[index]?.picture);
     const pathsChanged = visibilityChanged || entries.some(({ trail, first, elapsed, end }, index) => {
       const old = previous[index];
@@ -2690,6 +2799,10 @@ class LocationHistoryCard extends HTMLElement {
           last_updated: marker.timestamp.toISOString(),
         };
         entities.push(entity);
+      }
+      for (const zone of zoneStates) {
+        states[zone.entity_id] = zone;
+        entities.push({ entity_id: zone.entity_id });
       }
       this.#markerStates = states;
       this.#map.entities = entities;
@@ -2881,6 +2994,7 @@ const editorSchema = (text) => [
   { name: "movement_threshold", selector: { number: { mode: "box", min: 0.1, step: 0.1 } } },
   { name: "show_trails", selector: { boolean: {} } },
   { name: "show_distance", selector: { boolean: {} } },
+  { name: "show_zones", selector: { boolean: {} } },
   { name: "distance_unit", selector: { select: { mode: "dropdown", options: [
     { value: "auto", label: text.distanceAuto }, { value: "km", label: text.kilometers },
     { value: "mi", label: text.miles },
@@ -2919,6 +3033,7 @@ class LocationHistoryCardEditor extends HTMLElement {
       movement_threshold: this.#text.threshold,
       show_trails: this.#text.trails,
       show_distance: this.#text.showDistance,
+      show_zones: this.#text.showZones,
       distance_unit: this.#text.distanceUnit,
     })[name];
     this.#form.addEventListener("value-changed", this.#formChanged);
@@ -2953,6 +3068,7 @@ class LocationHistoryCardEditor extends HTMLElement {
       movement_threshold: config.movement_threshold ?? defaultMovementThreshold,
       show_trails: config.show_trails !== false,
       show_distance: config.show_distance !== false,
+      show_zones: config.show_zones !== false,
       distance_unit: config.distance_unit ?? "auto",
     };
   }
@@ -2993,6 +3109,8 @@ class LocationHistoryCardEditor extends HTMLElement {
     else delete config.show_trails;
     if (value.show_distance === false) config.show_distance = false;
     else delete config.show_distance;
+    if (value.show_zones === false) config.show_zones = false;
+    else delete config.show_zones;
     if (distanceUnits.includes(value.distance_unit) && value.distance_unit !== "auto") config.distance_unit = value.distance_unit;
     else delete config.distance_unit;
     this.#config = config;
