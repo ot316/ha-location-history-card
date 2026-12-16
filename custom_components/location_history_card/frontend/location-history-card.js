@@ -285,7 +285,7 @@ template.innerHTML = `
     </form>
   </dialog>`;
 
-function createClock(zone, locale) {
+export function createClock(zone, locale) {
   const date = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
   const time = new Intl.DateTimeFormat("en-GB", {
     timeZone: zone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
@@ -342,7 +342,7 @@ function createClock(zone, locale) {
   };
 }
 
-function countThrough(samples, second, inclusive = true) {
+export function countThrough(samples, second, inclusive = true) {
   let low = 0;
   let high = samples.length;
   while (low < high) {
@@ -354,7 +354,7 @@ function countThrough(samples, second, inclusive = true) {
   return low;
 }
 
-function filenameTime(clock, second) {
+export function filenameTime(clock, second) {
   const local = `${clock.dateAt(second)}T${clock.timeAt(second)}`;
   const offset = (Date.parse(`${local}Z`) / 1000 - second) / 60;
   const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0");
@@ -368,7 +368,7 @@ const TRACK_FILE_TYPES = {
   gpx: "application/gpx+xml",
 };
 
-function trackFile(samples, format) {
+export function trackFile(samples, format) {
   if (format === "csv") {
     const rows = samples.map(({ timestamp, point }) => [timestamp.toISOString(), ...point].join(","));
     return ["timestamp_utc,latitude,longitude", ...rows, ""].join("\r\n");
@@ -403,7 +403,7 @@ function trackFile(samples, format) {
   ].join("\n");
 }
 
-function storedZip(files) {
+export function storedZip(files) {
   // Store each payload as-is. A single archive also avoids browsers blocking
   // multiple automatic downloads after the first entity file.
   const encoder = new TextEncoder();
@@ -462,7 +462,7 @@ function downloadFile(name, blob) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-function trailSections(trail, first, elapsed, end) {
+export function trailSections(trail, first, elapsed, end) {
   if (trail.length < 2) return [];
   if (first === end) return [{ points: trail, faded: true }];
 
@@ -480,13 +480,13 @@ function trailSections(trail, first, elapsed, end) {
   return sections;
 }
 
-const entityId = (entry) => typeof entry === "string" ? entry : entry?.entity;
-const isPerson = (id) => typeof id === "string" && /^person\.[a-z0-9_]+$/.test(id);
-const isTracker = (id) => typeof id === "string" && id.startsWith("device_tracker.");
-const friendlyName = (attributes) => typeof attributes?.friendly_name === "string" ? attributes.friendly_name.trim() : "";
-const entityName = (states, id, recordedName) => friendlyName(states?.[id]?.attributes) || recordedName || id;
+export const entityId = (entry) => typeof entry === "string" ? entry : entry?.entity;
+export const isPerson = (id) => typeof id === "string" && /^person\.[a-z0-9_]+$/.test(id);
+export const isTracker = (id) => typeof id === "string" && id.startsWith("device_tracker.");
+export const friendlyName = (attributes) => typeof attributes?.friendly_name === "string" ? attributes.friendly_name.trim() : "";
+export const entityName = (states, id, recordedName) => friendlyName(states?.[id]?.attributes) || recordedName || id;
 
-function groupMarkersBy(markers, field) {
+export function groupMarkersBy(markers, field) {
   const groups = new Map();
   for (const marker of markers) {
     const key = marker[field];
@@ -496,7 +496,7 @@ function groupMarkersBy(markers, field) {
   return groups;
 }
 
-function nameInitials(name) {
+export function nameInitials(name) {
   const normalized = name.normalize();
   const characters = nameSegmenter
     ? Array.from(nameSegmenter.segment(normalized), ({ segment }) => segment)
@@ -520,7 +520,7 @@ function nameInitials(name) {
   return initials;
 }
 
-function markerLabels(markers) {
+export function markerLabels(markers) {
   const textMarkers = markers.filter(({ picture }) => !picture).map(({ id, name }) => {
     const objectId = id.split(".")[1];
     const label = name === id ? objectId.replaceAll("_", " ").trim() || objectId : name;
@@ -548,13 +548,13 @@ function markerLabels(markers) {
   return labels;
 }
 
-function hasCoordinates(attributes) {
+export function hasCoordinates(attributes) {
   const { latitude, longitude } = attributes ?? {};
   return Number.isFinite(latitude) && Math.abs(latitude) <= 90 &&
     Number.isFinite(longitude) && Math.abs(longitude) <= 180;
 }
 
-function hasLinkedGpsTracker(person, states) {
+export function hasLinkedGpsTracker(person, states) {
   const linked = person?.attributes.device_trackers;
   return Array.isArray(linked) && linked.some((id) => {
     if (!isTracker(id)) return false;
@@ -563,7 +563,7 @@ function hasLinkedGpsTracker(person, states) {
   });
 }
 
-function observedPeople(config, states) {
+export function observedPeople(config, states) {
   const excluded = new Set(config.excluded_people ?? []);
   const people = [
     ...Object.keys(states ?? {}).filter(isPerson),
@@ -670,7 +670,7 @@ function fitPanelToViewport(card) {
 
 const unavailableAppleFindArchives = new WeakSet();
 
-async function loadHistoryBatches(start, end, span, fetchRows, onProgress, isCurrent) {
+export async function loadHistoryBatches(start, end, span, fetchRows, onProgress, isCurrent) {
   const result = Object.create(null);
   for (let from = start; from < end;) {
     if (!isCurrent()) throw new DOMException("History request was superseded", "AbortError");
@@ -772,7 +772,7 @@ async function loadLocationRows(hass, entityIds, start, end, {
   return { rows: recorded, complete: !recorderError && !archiveFailed };
 }
 
-function toSamples(rows, start) {
+export function toSamples(rows, start) {
   const locations = [];
   for (const row of rows) {
     const second = row.lu ?? row.lc;
@@ -797,7 +797,7 @@ function toSamples(rows, start) {
   return { day, baseline, trail, name };
 }
 
-function distanceMeters(a, b) {
+export function distanceMeters(a, b) {
   const radians = Math.PI / 180;
   const latitudeDelta = (b[0] - a[0]) * radians;
   const longitudeDelta = (b[1] - a[1]) * radians;
@@ -806,7 +806,7 @@ function distanceMeters(a, b) {
   return 2 * 6371008.8 * Math.asin(Math.sqrt(Math.min(1, arc)));
 }
 
-function tripDistance(day, start, end) {
+export function tripDistance(day, start, end) {
   let meters = 0;
   for (let index = start + 1; index < end; index++) {
     meters += distanceMeters(day[index - 1].point, day[index].point);
@@ -814,7 +814,7 @@ function tripDistance(day, start, end) {
   return meters;
 }
 
-function movementIntervals(samples, threshold) {
+export function movementIntervals(samples, threshold) {
   const intervals = [];
   let anchor = samples[0];
   let previous = anchor;
@@ -844,11 +844,11 @@ function movementIntervals(samples, threshold) {
   return intervals;
 }
 
-function clamp(value, min, max) {
+export function clamp(value, min, max) {
   return Math.max(min, Math.min(value, max));
 }
 
-function compactFollowBounds(points, longitude) {
+export function compactFollowBounds(points, longitude) {
   const longitudes = points.map((point) => point[1]).sort((a, b) => a - b);
   const first = longitudes[0];
   const last = longitudes.at(-1);
