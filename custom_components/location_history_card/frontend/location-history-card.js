@@ -233,6 +233,11 @@ template.innerHTML = `
       .title { flex-basis: 100%; }
       .actions { margin-inline-start: 0; }
       .controls { gap: 4px; }
+      /* The date range gets a row of its own, so its field (full width under 460 px in
+         Home Assistant's picker) is wide enough to keep the range on one line. */
+      #dates { flex: 1 1 100%; }
+      /* Slightly smaller icon buttons keep every action on one row on a phone. */
+      .actions ha-icon-button { --ha-icon-button-size: 40px; --mdc-icon-button-size: 40px; }
     }
     @media (max-height: 360px) {
       :host([panel]) .controls { min-height: 0; overflow: auto; overscroll-behavior: contain; }
