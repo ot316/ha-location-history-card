@@ -868,7 +868,7 @@ function zonesFrom(states) {
   return Object.values(states ?? {}).filter((state) => state.entity_id.startsWith("zone.") &&
     hasCoordinates(state.attributes)).map((state) => ({
     id: state.entity_id,
-    name: friendlyName(state.attributes) ?? state.entity_id.slice(5),
+    name: friendlyName(state.attributes) || state.entity_id.slice(5),
     icon: state.attributes.icon,
     passive: Boolean(state.attributes.passive),
     point: [state.attributes.latitude, state.attributes.longitude],
@@ -889,8 +889,10 @@ function zoneForState(state, zones) {
 // Time spent in zones: consecutive samples whose recorded state names the same zone, from the
 // first of them until the state changes (or until `end` for the last one). Uses Home Assistant's
 // own decision at the time, so a zone moved or renamed later doesn't rewrite the past. Two stays
-// in the same zone less than `maxZoneGap` apart (a moment's GPS blip) are one stay.
+// in the same zone less than `maxZoneGap` apart (a moment's GPS blip) are one stay, and a stay
+// shorter than `minZoneStay` (passing through a zone on the way somewhere) isn't shown.
 const maxZoneGap = 5 * 60;
+const minZoneStay = 60;
 function zoneStays(samples, baseline, zones, end) {
   const stays = [];
   const sequence = baseline ? [baseline, ...samples] : samples;
@@ -911,7 +913,7 @@ function zoneStays(samples, baseline, zones, end) {
     if (last && last.zone === stay.zone && stay.start - last.end <= maxZoneGap) last.end = stay.end;
     else merged.push({ ...stay });
   }
-  return merged;
+  return merged.filter(({ start, end: stayEnd }) => stayEnd - start >= minZoneStay);
 }
 
 // Short distances in metres or feet, longer ones in kilometres or miles.
@@ -2478,7 +2480,7 @@ class LocationHistoryCard extends HTMLElement {
       track.title = `${this.#text[this.#status] ?? description} · ${threshold}`;
       track.setAttribute("aria-label", track.title);
       const stays = zones.length && series ? zoneStays(series.day, series.baseline, zones, end) : [];
-      track.replaceChildren(...stays.map((stay) => this.#zoneStay(stay)), ...intervals.map(({ start, end }) => {
+      track.replaceChildren(...stays.map((stay) => this.#zoneStay(stay)).filter(Boolean), ...intervals.map(({ start, end }) => {
         const segment = document.createElement("span");
         segment.className = "movement-segment";
         const startPercent = this.#percent(Math.floor(start));
@@ -2493,13 +2495,13 @@ class LocationHistoryCard extends HTMLElement {
   }
 
   #zoneStay({ zone, start: stayStart, end: stayEnd }) {
-    const segment = document.createElement("span");
-    segment.className = zone.passive ? "zone-stay passive" : "zone-stay";
     // Within the dates shown: a stay that began the day before starts at the range's start.
     const start = Math.max(stayStart, this.#window.start);
     const end = Math.min(stayEnd, this.#window.last);
-    const from = start;
-    const startPercent = this.#percent(Math.floor(from));
+    if (end <= start) return undefined; // entirely outside the dates shown
+    const segment = document.createElement("span");
+    segment.className = zone.passive ? "zone-stay passive" : "zone-stay";
+    const startPercent = this.#percent(Math.floor(start));
     segment.style.left = `min(${startPercent}%, calc(100% - 2px))`;
     segment.style.width = `${this.#percent(Math.floor(end)) - startPercent}%`;
     const icon = document.createElement("ha-icon");
