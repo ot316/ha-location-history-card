@@ -1889,7 +1889,12 @@ class LocationHistoryCard extends HTMLElement {
         this.#stopWatchingMap = watchMapView(
           this.#map,
           () => this.#movingMapForPlayback || Boolean(this.#cameraFollow),
-          () => { this.#mapViewAdjusted = true; },
+          () => {
+            this.#mapViewAdjusted = true;
+            // A pan or zoom during playback ends the marker following under way, without stopping
+            // the camera (that would cut the user's own gesture short).
+            if (this.#animation !== undefined) this.#dropCameraFollow();
+          },
         );
         this.#updateSaveMapButton();
       });
@@ -2452,6 +2457,7 @@ class LocationHistoryCard extends HTMLElement {
 
   #seek(second) {
     this.#pause();
+    this.#mapViewAdjusted = false;
     this.#cursor = second;
     this.#nodes.time.invalid = false;
     this.#renderFrame({ followPositions: true, fromTimeline: true });
@@ -2465,6 +2471,8 @@ class LocationHistoryCard extends HTMLElement {
     }
     this.#lastTick = performance.now();
     this.#animation = requestAnimationFrame(this.#tick);
+    // Play follows the markers again, even after the map was moved by hand.
+    this.#mapViewAdjusted = false;
     this.#updatePlay();
     this.#renderFrame();
   }
@@ -2637,7 +2645,9 @@ class LocationHistoryCard extends HTMLElement {
     }
     nodes.fit.disabled = !entries.some(({ fitStart, fitEnd }) => fitEnd > fitStart);
     this.#frame = entries;
-    if (followPositions || this.#animation !== undefined || cursor !== this.#cursor) {
+    // During playback the map follows the markers until the user pans or zooms it; seeking on
+    // the timeline or pressing Play follows them again.
+    if (followPositions || ((this.#animation !== undefined || cursor !== this.#cursor) && !this.#mapViewAdjusted)) {
       this.#keepMarkersInView(entries, { fromTimeline });
     }
   }
@@ -2768,6 +2778,14 @@ class LocationHistoryCard extends HTMLElement {
     };
     this.#cameraFollow = transition;
     camera.once("moveend", finish);
+  }
+
+  // Forget the marker following under way, leaving the camera as it is.
+  #dropCameraFollow() {
+    const transition = this.#cameraFollow;
+    if (!transition) return;
+    this.#cameraFollow = undefined;
+    transition.cleanup();
   }
 
   #cancelCameraFollow() {
