@@ -88,6 +88,7 @@ show_trails: true
 show_distance: true
 distance_unit: auto
 show_zones: true
+zoom_to_playback: false
 ```
 
 `movement_threshold` is the minimum displacement in metres used to identify movement periods on the timeline. The map draws consecutive distinct positions with straight lines.
@@ -95,6 +96,8 @@ show_zones: true
 Each visible entity's name shows its distance travelled within the playback range: the sum of the segments between consecutive GPS samples between the orange handles, the same figure as in map screenshots. It updates as you move the handles or change the dates. On narrow cards the distance wraps under the name. Set `show_distance: false` to hide it. `distance_unit` is `auto` (Home Assistant's unit system: kilometres, or miles for imperial), `km` or `mi`. Short distances use metres or feet. The same unit is used in map screenshots.
 
 Home Assistant zones are drawn on the map the same way as on Home Assistant's Map card (passive zones greyed). On the timeline, each entity's time in a zone is shown as a band in the zone colour with the zone's icon and name, behind the movement bars. The zone comes from the state Home Assistant recorded at the time (`home` or the zone's name), so moving or renaming a zone later doesn't change past stays. Stays in the same zone less than five minutes apart are joined, and stays shorter than a minute (passing through a zone) aren't shown. Hover or tap a band for its times and duration. Set `show_zones: false` to hide zones on both.
+
+`zoom_to_playback` (off by default) zooms the timeline and the map into the playback interval when you let go of an orange handle, which makes a short trip easier to scrub on a phone. The reset button zooms back out to the dates shown.
 
 ## Apple Find location archive
 
