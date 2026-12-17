@@ -2,8 +2,12 @@
   "name": "ha-location-history-card",
   "version": "1.5.4",
   "private": true,
+  "type": "module",
   "devDependencies": {
     "@changesets/cli": "3.0.3",
     "prettier": "3.10.1"
+  },
+  "scripts": {
+    "test": "node --test"
   }
 }

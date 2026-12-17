@@ -105,4 +105,8 @@ Home Assistant Recorder is the card's default history source. [Apple Find](https
 
 If Apple Find reports that its database is unavailable, the card logs one warning in the browser console and uses Recorder alone for the rest of that dashboard session. Reload the dashboard after Apple Find's archive is available again.
 
+## Development
+
+`npm test` (Node 18 or later, no extra dependencies) runs the unit tests in `tests/` for the card's helpers: dates and time zones, track export (CSV, GPX, KML, ZIP), marker labels, history loading and movement detection. The tests import the card itself, so new helpers can be covered by exporting them and adding a test.
+
 Licensed under the [MIT License](LICENSE).
