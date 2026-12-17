@@ -50,7 +50,7 @@ The minimum manual card configuration is:
 type: custom:location-history-card
 ```
 
-The card replays recorded coordinates for `device_tracker` entities and `person` entities linked to a tracker that provides coordinates. It includes people automatically and shows people linked to trackers that report coordinates or identify themselves as GPS trackers by default. In a storage-mode dashboard, administrators can open **Manage entities** to add device trackers or remove people from the card. Use the eye beside an entity to toggle its map and timeline visibility. Your browser remembers those choices for your Home Assistant account.
+The card replays recorded coordinates for `device_tracker` entities and `person` entities linked to a tracker that provides coordinates. It includes people automatically and shows people linked to trackers that report coordinates or identify themselves as GPS trackers by default. In a storage-mode dashboard, administrators can open the card's settings with the cog button to add device trackers, remove people from the card or change its other settings. Use the eye beside an entity to toggle its map and timeline visibility. Your browser remembers those choices for your Home Assistant account.
 
 Whenever the card needs initials, it splits the display name using the same rules. English and other space-separated scripts use whitespace to separate name parts. Chinese, Japanese, Korean, Thai, Lao, Khmer, and Burmese scripts count each displayed character as a part, keeping attached marks with their character. For example, `John Smith` has two parts and `欧阳小明` has four. The card keeps the order of the display name.
 

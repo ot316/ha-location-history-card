@@ -36,7 +36,7 @@ const copy = {
     trackers: "Additional device trackers", threshold: "Movement threshold (m)",
     peopleAuto: "People are added automatically. Remove anyone you want to exclude from this card.",
     visibility: "Visibility", show: "Show", hide: "Hide",
-    manage: "Manage entities", people: "Observed people",
+    manage: "Card settings", people: "Observed people",
     saveMap: "Save map as PNG", exportTracks: "Export selected tracks",
     hideNames: "Hide names", hideAvatars: "Hide avatars", anonymousFiles: "Hide entity IDs in filenames",
     hideDistance: "Hide trip distance",
@@ -63,7 +63,7 @@ const copy = {
     trackers: "额外设备追踪器", threshold: "移动阈值（米）",
     peopleAuto: "人员会自动加入。可在这里移除这张卡片无需观测的人员。",
     visibility: "可见性", show: "显示", hide: "隐藏",
-    manage: "管理实体", people: "观测人员",
+    manage: "卡片设置", people: "观测人员",
     saveMap: "保存地图为 PNG", exportTracks: "导出选中时段的轨迹",
     hideNames: "隐藏姓名", hideAvatars: "隐藏头像", anonymousFiles: "隐藏文件名中的实体 ID",
     hideDistance: "隐藏行程距离",
@@ -116,7 +116,6 @@ template.innerHTML = `
       font-weight: 600; color: inherit; background: transparent; cursor: pointer; }
     .dialog-actions button[type="submit"] { color: var(--text-primary-color, white);
       background: var(--primary-color, #007bc2); }
-    #manage-entities { margin-inline-end: 4px; }
     #manage-entities[hidden] { display: none; }
     .title { margin: 0; font-size: var(--ha-font-size-l, 16px); font-weight: var(--ha-font-weight-medium, 500); }
     .field { gap: 6px; font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color); }
@@ -227,14 +226,12 @@ template.innerHTML = `
         </div>
         <ha-switch class="trails" id="trails"></ha-switch>
         <div class="actions">
-          <ha-button id="manage-entities" appearance="outlined" variant="neutral" size="s" hidden>
-            <ha-icon slot="start" icon="mdi:playlist-edit"></ha-icon><span></span>
-          </ha-button>
           <ha-icon-button id="reset-range"><ha-icon icon="mdi:restore"></ha-icon></ha-icon-button>
           <ha-icon-button id="refresh"><ha-icon icon="mdi:refresh"></ha-icon></ha-icon-button>
           <ha-icon-button id="fit"><ha-icon icon="mdi:image-filter-center-focus"></ha-icon></ha-icon-button>
           <ha-icon-button id="save-map" aria-haspopup="dialog" disabled><ha-icon icon="mdi:camera-outline"></ha-icon></ha-icon-button>
           <ha-icon-button id="export-trigger" aria-haspopup="dialog" disabled><ha-icon icon="mdi:download-outline"></ha-icon></ha-icon-button>
+          <ha-icon-button id="manage-entities" aria-haspopup="dialog" hidden><ha-icon icon="mdi:cog-outline"></ha-icon></ha-icon-button>
         </div>
       </div>
       <div id="export-status" role="status"></div>
@@ -2093,7 +2090,7 @@ class LocationHistoryCard extends HTMLElement {
     this.#nodes["export-cancel"].textContent = text.cancel;
     this.#nodes["save-map-confirm"].textContent = text.save;
     this.#nodes["export-confirm"].textContent = text.download;
-    this.#nodes["manage-entities"].querySelector("span").textContent = text.manage;
+    this.#nodes["manage-entities"].label = text.manage;
     this.#updatePlay();
   }
 
