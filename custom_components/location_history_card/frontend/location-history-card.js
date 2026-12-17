@@ -29,6 +29,7 @@ const copy = {
     config: "When provided, entities must be a list of person or device_tracker entities.",
     invalidTime: "This time does not exist on the selected date.",
     rangeStart: "Playback start", rangeEnd: "Playback end", resetRange: "Reset playback range",
+    zoomToPlayback: "Zoom into the playback range",
     movement: "Recorded movement", noMovement: "No detected movement",
     thresholdError: "movement_threshold must be a positive number in meters.",
     noEntities: "No people or device trackers are available.",
@@ -56,6 +57,7 @@ const copy = {
     config: "entities 如有填写，必须是 person 或 device_tracker 实体列表。",
     invalidTime: "所选日期没有这个时间。",
     rangeStart: "回放起点", rangeEnd: "回放终点", resetRange: "重置回放范围",
+    zoomToPlayback: "放大到播放区间",
     movement: "移动记录", noMovement: "未检测到移动",
     thresholdError: "movement_threshold 必须是以米为单位的正数。",
     noEntities: "没有可用的人员或设备追踪器。",
@@ -1454,6 +1456,8 @@ class LocationHistoryCard extends HTMLElement {
   #zone;
   #period;
   #window;
+  // zoom_to_playback: the part of #window the timeline shows after a handle is let go.
+  #view;
   #cursor;
   #range;
   #playbackBounds;
@@ -1577,7 +1581,14 @@ class LocationHistoryCard extends HTMLElement {
     timelineArea.addEventListener("pointerdown", this.#startDrag);
     timelineArea.addEventListener("pointermove", this.#moveDrag);
     timelineArea.addEventListener("pointerup", this.#moveDrag);
-    timelineArea.addEventListener("lostpointercapture", () => { this.#drag = undefined; });
+    timelineArea.addEventListener("lostpointercapture", () => {
+      const kind = this.#drag?.kind;
+      this.#drag = undefined;
+      // zoom_to_playback: letting go of a handle zooms the timeline and map into the playback range.
+      if (this.#config?.zoomToPlayback && (kind === "start" || kind === "end") && this.#range.end > this.#range.start) {
+        this.#setView({ start: this.#range.start, last: this.#range.end });
+      }
+    });
     timelineArea.addEventListener("keydown", this.#handleTimelineKey);
     this.#nodes.timeline.addEventListener("blur", (event) => {
       event.currentTarget.removeAttribute("data-pointer-focus");
@@ -1585,7 +1596,8 @@ class LocationHistoryCard extends HTMLElement {
     this.#nodes["reset-range"].addEventListener("click", () => {
       this.#pause();
       this.#range = { ...this.#defaultRange() };
-      this.#renderFrame();
+      if (this.#view) this.#setView(undefined);
+      else this.#renderFrame();
     });
     play.addEventListener("click", () => this.#animation === undefined ? this.#start() : this.#pause());
     trails.addEventListener("change", () => this.#applyLines());
@@ -1653,7 +1665,8 @@ class LocationHistoryCard extends HTMLElement {
     if (!Number.isFinite(movementThreshold) || movementThreshold <= 0) {
       throw new Error(this.#text.thresholdError);
     }
-    this.#config = { ...config, entities: [...new Set(entities.map(entityId))], movementThreshold };
+    this.#config = { ...config, entities: [...new Set(entities.map(entityId))], movementThreshold,
+      zoomToPlayback: config.zoom_to_playback === true };
     this.#nodes.trails.checked = config.show_trails !== false;
     this.#updateLabels();
     const { entitiesChanged } = this.#syncEntities();
@@ -1927,6 +1940,11 @@ class LocationHistoryCard extends HTMLElement {
       this.#syncDateRangePicker();
       this.#nodes.time.invalid = false;
       this.#window = this.#clock.window(this.#period);
+      // New dates zoom back out; a refresh of the same dates keeps the zoom.
+      const view = this.#view;
+      if (!keepTime || !this.#range || !view || view.start < this.#window.start || view.last > this.#window.last) {
+        this.#view = undefined;
+      }
       const { last } = this.#window;
       if (!keepTime || !this.#range) {
         this.#playbackBounds = undefined;
@@ -2339,12 +2357,15 @@ class LocationHistoryCard extends HTMLElement {
     }
   }
 
+  // The stretch of time the timeline shows: the zoomed playback range, or the dates loaded.
+  get #timeline() { return this.#view ?? this.#window; }
+
   #percent(second) {
-    const { start, last } = this.#window;
+    const { start, last } = this.#timeline;
     return last === start ? 0 : clamp((second - start) * 100 / (last - start), 0, 100);
   }
 
-  #multiDay() { return this.#window && this.#window.last - this.#window.start > 26 * 3600; }
+  #multiDay() { return this.#window && this.#timeline.last - this.#timeline.start > 26 * 3600; }
 
   #display(second) {
     return (this.#multiDay() ? this.#clock.displayDay : this.#clock.display).format(second * 1000);
@@ -2355,7 +2376,7 @@ class LocationHistoryCard extends HTMLElement {
     const grid = this.#nodes["tick-grid"];
     const width = grid.clientWidth;
     if (!width) return;
-    const { start, last } = this.#window;
+    const { start, last } = this.#timeline;
     const span = last - start;
     const minimumStep = 72 * span / width;
     const week = 7 * secondsPerDay;
@@ -2380,10 +2401,22 @@ class LocationHistoryCard extends HTMLElement {
     grid.replaceChildren(...ticks);
   }
 
+  // Zooms the timeline to `view` ({ start, last }), or back out to the dates loaded, and frames
+  // the map on the playback range.
+  #setView(view) {
+    if (!this.#window) return;
+    this.#view = view && (view.start > this.#window.start || view.last < this.#window.last) ? view : undefined;
+    this.#renderMovement();
+    this.#renderTicks();
+    this.#renderFrame();
+    this.#mapViewAdjusted = true;
+    this.#fit(false);
+  }
+
   #limits(kind) {
     const gap = this.#range.start === this.#range.end ? 0 : 1;
-    if (kind === "start") return [this.#window.start, this.#range.end - gap];
-    if (kind === "end") return [this.#range.start + gap, this.#window.last];
+    if (kind === "start") return [this.#timeline.start, this.#range.end - gap];
+    if (kind === "end") return [this.#range.start + gap, this.#timeline.last];
     return [this.#range.start, this.#range.end];
   }
 
@@ -2428,7 +2461,7 @@ class LocationHistoryCard extends HTMLElement {
     if (this.#drag?.pointerId !== event.pointerId) return;
     const bounds = this.#nodes.trim.getBoundingClientRect();
     if (!bounds.width) return;
-    const { start, last } = this.#window;
+    const { start, last } = this.#timeline;
     const fraction = clamp((event.clientX - bounds.left - this.#drag.offset) / bounds.width, 0, 1);
     const second = start + Math.round(fraction * (last - start));
     this.#setTimelineValue(this.#drag.kind, second);
@@ -2803,6 +2836,7 @@ const editorSchema = [
   { name: "title", selector: { text: {} } },
   { name: "movement_threshold", selector: { number: { mode: "box", min: 0.1, step: 0.1 } } },
   { name: "show_trails", selector: { boolean: {} } },
+  { name: "zoom_to_playback", selector: { boolean: {} } },
 ];
 
 class LocationHistoryCardEditor extends HTMLElement {
@@ -2836,6 +2870,7 @@ class LocationHistoryCardEditor extends HTMLElement {
       title: this.#text.title,
       movement_threshold: this.#text.threshold,
       show_trails: this.#text.trails,
+      zoom_to_playback: this.#text.zoomToPlayback,
     })[name];
     this.#form.addEventListener("value-changed", this.#formChanged);
   }
@@ -2866,6 +2901,7 @@ class LocationHistoryCardEditor extends HTMLElement {
       title: config.title,
       movement_threshold: config.movement_threshold ?? defaultMovementThreshold,
       show_trails: config.show_trails !== false,
+      zoom_to_playback: config.zoom_to_playback === true,
     };
   }
 
@@ -2903,6 +2939,8 @@ class LocationHistoryCardEditor extends HTMLElement {
     }
     if (value.show_trails === false) config.show_trails = false;
     else delete config.show_trails;
+    if (value.zoom_to_playback === true) config.zoom_to_playback = true;
+    else delete config.zoom_to_playback;
     this.#config = config;
     this.#updateWarning();
     this.dispatchEvent(new CustomEvent("config-changed", {

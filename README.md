@@ -85,9 +85,12 @@ excluded_people:
   - person.example
 movement_threshold: 50
 show_trails: true
+zoom_to_playback: false
 ```
 
 `movement_threshold` is the minimum displacement in metres used to identify movement periods on the timeline. The map draws consecutive distinct positions with straight lines.
+
+`zoom_to_playback` (off by default) zooms the timeline and the map into the playback interval when you let go of an orange handle, which makes a short trip easier to scrub on a phone. The reset button zooms back out to the dates shown.
 
 ## Apple Find location archive
 
